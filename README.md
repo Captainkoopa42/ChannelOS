@@ -1,88 +1,26 @@
-# ChannelOS
+# ChannelOS V2 · Windows preview 692cc02
 
-> **A personal broadcasting system for user-owned media.**
->
-> Own the library. Own the schedule. Own the interface.
+**What’s on your TV tonight?** Pick a folder of your own videos, make a channel and flip through a live TV guide. Come back an hour later and the schedule has moved on. Pause, rewind or jump back to what’s airing now.
 
-ChannelOS is a local-first personal television system that turns media you own or legitimately control into a cable-style experience: numbered channels, persistent programming, a Guide, passive viewing, direct playback control, and remote-first operation.
+![The ChannelOS guide](docs/images/v2/guide.png)
 
-The goal is not to build another streaming service or another thumbnail browser. The goal is to let a person **operate their own television network**.
+### Try it on Windows
 
-## Project status
+This is the source branch for the free, unsigned Windows 10/11 x64 alpha. The program uses the Beta 2 internal version (2.0.0b2). Use the Windows ZIP and the matching source ZIP attached to the release for the original build at `692cc025cc91191cae5bf7845c9551cc9ee464a3`. The source branch keeps the public main branch’s GitHub workflows and this revised introduction. The application code matches the build.
 
-**Windows 0.0.6 release candidate — automated release gate and device acceptance**
+Press **Ctrl+D** to detach the video, move the player to another display and press **F11** there. You can keep editing channels on the PC. New ad clips share turns with existing ones after a rescan. The original dancing TV and live static return when Reduced Motion is off.
 
-Phase 0, Phase 1, and Phase 2 are complete. The active couch implementation now exercises the real ChannelOS television path on Windows rather than only a console or visual-shell proof.
+See [published builds](https://github.com/Captainkoopa42/ChannelOS/releases) for availability and [Beta 2 notes](docs/releases/v2.0.0-beta.2.md) for setup and known limitations. Keep the whole folder together and back up your setup before testing.
 
-Real-machine validation currently includes:
+- **Start with a folder.** Your first channel plays in sequence. You can cancel the scan and try again. Files with unreadable durations are skipped during setup.
+- **Plan your own weekend lineup.** Use Channel Studio or Broadcast Planner to schedule shows, build repeat blocks and add your own bumpers.
+- **Watch from the couch.** Use the Guide, controller mapping, household profiles, themes and On Demand playback.
+- **Try radio.** Create an experimental station from MP3 files and choose a still, slideshow or silent loop.
+- **Take it with you.** Copy your setup to a portable drive. Your media, channels and history stay under your control.
 
-- persistent Channel 007 and 012 schedules,
-- authoritative multi-channel Guide navigation,
-- embedded video and audio inside the ChannelOS Qt couch UI,
-- D3D11VA hardware decoding through libVLC,
-- automatic scheduled program rollover,
-- Broadcast Clock / Viewer Clock lag and `GO_LIVE`,
-- pause, rewind, skip-forward, and channel switching,
-- readable short-form Guide aggregation without modifying schedule truth,
-- a real Library view backed by the canonical SQLite media index,
-- local Add Media Folder,
-- independent On Demand playback over the same indexed media,
-- end-of-file replay/rewind recovery,
-- return from On Demand to television without destroying channel clock state.
-- Channel Studio with day/week/month calendar views, a draggable 24-hour Day
-  track and range timeline,
-  exact Library asset blocks, cancellable background Auto Fill with progress,
-  reusable program groups, show-specific filler, weekly copy/repeat tools, and
-  validated live apply.
+ChannelOS runs locally. No account, subscription or media server is required for local viewing. Bring files you have the right to play. Media is not included.
 
-Optional native Xbox-compatible controller input is implemented and validated
-on Windows with an 8BitDo Ultimate controller in Xbox/XInput mode, including
-hot-plug behavior and settings-driven control hints. Steam Input can expose
-other controllers through its normal gamepad/XInput emulation path; native
-SteamOS validation remains a separate gate.
-
-This feature branch also implements opt-in broadcast advertising: reusable ad
-collections and profiles, placement rules, persistent interruption/resume plans,
-calendar and fixed-slot filling, rotation/history, Studio previews and Guide/HUD
-indicators. See [advertising implementation and acceptance](docs/AD_BREAKS_COMPLETE_BUILD.md)
-for the A–F roadmap, timing policies and release checks.
-
-Version 0.0.3 adds **Settings → Portable Setup**: copy a setup to a drive or
-folder, then open it as the active save location. Existing media on that drive
-uses its saved index. Channels, Studio groups, ad configuration, schedules and
-history travel together through drive-letter and folder changes. See
-[Portable setups](docs/PORTABLE_SETUP.md) for the workflow and format.
-
-Version 0.0.4 restores watching ahead on local television. Skip forward can move
-past the current broadcast into upcoming programs. The HUD and Home distinguish
-ahead, behind and Live; **Go Live** returns to the current broadcast from either
-direction. The station schedule keeps running independently, and saved viewer
-positions retain their ahead/behind state across restart. See
-[Viewer Clock](docs/PERSISTENT_CHANNEL_RUNTIME.md#viewer-clock).
-
-Version 0.0.5 adds **Media Bin / Ad Bin** tabs and the shared simple Ad Breaks
-editor in Studio and Classic. Choose one complete ad after each show,
-Sequential/Shuffle rotation, or optional timed breaks/aligned show starts.
-Detailed rules remain under **Advanced Ad Settings**, with all reusable profiles,
-collections and IDs in its **Profiles** tab. See
-[Simple ad controls](docs/SIMPLE_AD_CONTROLS.md) for behavior and compatibility.
-
-Version 0.0.6 repairs Library additions, numeric tuning, unavailable-source startup,
-source dependency checks, channel deletion/recreation, profile overrides and calendar
-reservation reconciliation. It retains all 0.0.3–0.0.5 features. See the
-[release notes](docs/releases/v0.0.6-rc.2.md) and
-[Windows acceptance route](docs/releases/WINDOWS_0.0.6_ACCEPTANCE.md).
-
-Public test builds appear under [GitHub Releases](https://github.com/Captainkoopa42/ChannelOS/releases).
-Use the Windows x64 ZIP and its SHA-256 checksum; Actions artifacts are development outputs.
-
-The key runtime rule remains:
-
-> **The schedule belongs to the channel. The playhead belongs to the user.**
-
-The implementation is now close enough to the original design that progress is tracked explicitly against it rather than by replacing it. See **[Implementation Status](docs/IMPLEMENTATION_STATUS.md)** for the current design-fidelity audit, completion estimates, and delivery calibration.
-
-The canonical complete product direction remains **[ChannelOS Master Design](docs/MASTER_DESIGN.md)**. The active television UI is documented in **[Couch UI](docs/COUCH_UI.md)**, and the phase sequence remains in **[Roadmap](docs/ROADMAP.md)**.
+[Hands-on test](docs/releases/V2_BETA_HANDS_ON.md) · [Report an issue](https://github.com/Captainkoopa42/ChannelOS/issues) · [License](LICENSE.md) · [Distribution notes](docs/DISTRIBUTION.md)
 
 ## Core promise
 
@@ -181,26 +119,9 @@ Channel 007 did not have to consume CPU/GPU resources for those 42 seconds. Its 
 
 That is the mechanism that lets many personal channels behave like live television while only the tuned channel is actually decoded.
 
-## Deployment and launch direction
+## Distribution
 
-ChannelOS is one system intended to support several deployment forms:
-
-```text
-ChannelOS Core
-   ├── Desktop application
-   │      Windows / Linux
-   ├── Steam / SteamOS distribution
-   │      primary public living-room launch target
-   └── Dedicated appliance
-          boot directly into ChannelOS
-          HDMI + remote/controller
-```
-
-**Steam is intended to be a primary launch and discovery channel, not a dependency.** If ChannelOS is accepted for Steam distribution, the intended public listing is free to users. Steam/SteamOS is attractive because it already solves living-room installation, updating, controller access, and launching on PC-class hardware.
-
-ChannelOS must remain independently installable. Standalone Windows/Linux packages, source distribution, and future bootable appliance images remain first-class paths. A Steam account or Steam client must never be required to authorize ordinary local playback in a standalone or appliance installation.
-
-SteamOS and Steam Machine-class living-room PCs are therefore high-priority reference hosts, but ChannelOS is **not a Steam-only system**.
+The current preview targets Windows x64. Official Windows and Android TV store editions are planned. The project remains available under MPL 2.0. No store purchase is required to use a standalone source build.
 
 ## Product packaging
 
@@ -219,7 +140,7 @@ and ZIP with visible, replaceable Qt and libVLC sidecars. It pins the LGPL-only
 VideoLAN runtime by version and hash and emits a complete `PACKAGE-BOM.json`.
 See **[Distribution policy](docs/DISTRIBUTION.md)** for the exact boundary. The
 Windows package is still a preview until it passes the real-machine package
-gate; first-run setup and an installer follow afterward.
+gate. The preview uses a first-run wizard and a portable ZIP.
 
 Packaged Windows builds keep rotating diagnostic logs in
 `%LOCALAPPDATA%\ChannelOS\logs`. `channelos.log` includes startup, Qt/QML,
@@ -233,7 +154,7 @@ system errors may name the file involved.
 
 The default couch UI should use a dark, cool living-room palette: deep navy/charcoal surfaces, cool blue focus and selection states, bright readable text, and a restrained LIVE indicator. This intentionally feels at home when launched from SteamOS while remaining visually distinct ChannelOS branding rather than a copy of Steam's interface.
 
-Themes may be added later. Accessibility, television readability, and unmistakable focus states matter more than decorative fidelity to any platform.
+The Theme Builder supports custom colors and backgrounds. Accessibility, television readability, and unmistakable focus states matter more than decorative fidelity to any platform.
 
 ## Development quick start
 

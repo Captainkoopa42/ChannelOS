@@ -16,6 +16,7 @@ Popup {
     width: parent ? parent.width : 1280
     height: parent ? parent.height : 720
     modal: true
+    focus: true
     padding: 0
     closePolicy: Popup.CloseOnEscape
 
@@ -65,6 +66,7 @@ Popup {
         current = 0
         listening = false
         pickerOpen = false
+        swallowUntil = 0
         open()
     }
     function report(value) { if (value) result(value) }
@@ -88,8 +90,10 @@ Popup {
             report(channelOS.setControllerBinding(row.id, actions[index].id))
     }
     function handleIntent(intent) {
-        if (Date.now() < swallowUntil) return
         intent = String(intent)
+        // Menu/Start is always a direct exit, including during capture.
+        if (intent === "HOME") { close(); return }
+        if (intent !== "BACK" && Date.now() < swallowUntil) return
         if (pickerOpen) {
             if (intent === "UP") pickerIndex = Math.max(0, pickerIndex - 1)
             else if (intent === "DOWN") pickerIndex = Math.min(actions.length - 1, pickerIndex + 1)
@@ -113,7 +117,9 @@ Popup {
     function buttonPressed(control) {
         flashed = control
         flashTimer.restart()
-        if (!listening) return
+        // Keep physical Back/Menu as escape controls while finding a button.
+        // They remain editable by choosing their rows directly.
+        if (!listening || control === "east" || control === "menu") return
         var index = rowIndexFor(control)
         if (index < 0) return
         listening = false
@@ -127,6 +133,7 @@ Popup {
     onClosed: {
         listening = false
         pickerOpen = false
+        swallowUntil = 0
         if (channelOS && typeof channelOS.setControllerCapture === "function") channelOS.setControllerCapture(false)
     }
     onRowsChanged: current = Math.min(current, rows.length - 1)
@@ -161,11 +168,21 @@ Popup {
                     color: Theme.c("#9fb0c2"); font.pixelSize: 14
                 }
             }
-            Text {
+            ChannelButton {
+                id: doneButton
+                objectName: "controllerMapperDone"
                 anchors.right: parent.right
-                anchors.rightMargin: 32
+                anchors.rightMargin: 28
                 anchors.verticalCenter: parent.verticalCenter
-                text: "↑↓  Choose     SELECT  Change     BACK  Done"
+                text: "Done"
+                activeFocusOnTab: true
+                onClicked: mapper.close()
+            }
+            Text {
+                anchors.right: doneButton.left
+                anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                text: "D-pad / stick: Choose    A: Select    B / Esc: Back"
                 color: Theme.c("#9fb0c2"); font.pixelSize: 13
             }
         }

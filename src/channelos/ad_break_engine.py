@@ -286,6 +286,58 @@ class BreakOpportunityScheduler:
         )))
 
 
+class AdRotation(dict[str, int]):
+    """Real reservation totals plus a separate, replayable scheduling score.
+
+    A new or long-absent clip gets one turn to join the current round.
+    Its first turn then counts toward the new round, like any other pick.
+    Neither the counters nor the airing and viewing ledgers get fake plays.
+    """
+
+    def __init__(self, counts=None):
+        super().__init__(counts or {})
+        self.scores = dict(self)
+        self.last: dict[str, int] = {}
+        self.position = sum(self.values())
+
+    def record(self, asset_id: str) -> None:
+        score = self.scores.get(asset_id, 0) + 1
+        # Ignore stale scores from removed collections and clips that have
+        # not fit any recent break. The horizon grows with the channel pool.
+        cutoff = self.position - len(self)
+        if asset_id not in self.last or self.last[asset_id] <= cutoff:
+            if self.last:
+                floor = min((self.scores[key] for key, pos in self.last.items()
+                             if pos > cutoff and key != asset_id), default=0)
+            else:
+                # Count-only Planner checkpoints have no last-use positions.
+                # Their existing totals still provide a baseline on first use.
+                floor = min((total for total in self.scores.values() if total > 0), default=0)
+            score = max(score, floor + 1)
+        self[asset_id] = self.get(asset_id, 0) + 1
+        self.scores[asset_id] = score
+        self.position += 1
+        self.last[asset_id] = self.position
+
+    def snapshot(self):
+        return {"counts": dict(self), "scores": dict(self.scores), "last": dict(self.last)}
+
+    @classmethod
+    def restore(cls, raw):
+        if not isinstance(raw.get("counts"), dict):
+            return cls(raw)  # Older Planner checkpoints only saved totals.
+        result = cls(raw["counts"])
+        result.scores = dict(raw["scores"])
+        result.last = dict(raw["last"])
+        return result
+
+    def copy(self):
+        result = AdRotation(self)
+        result.scores = self.scores.copy()
+        result.last = self.last.copy()
+        return result
+
+
 class AdSelectionEngine:
     def select(
         self,
@@ -322,17 +374,21 @@ class AdSelectionEngine:
             "least_played", "complete_rotation",
         }:
             raise ValueError(f"unsupported ad strategy: {strategy}")
-        counts = play_counts or {}
+        counts = play_counts if play_counts is not None else {}
         if any(int(value) < 0 for value in counts.values()):
             raise ValueError("play counts cannot be negative")
         if len({x.asset_id for x in candidates}) != len(candidates):
             raise ValueError("candidate asset IDs must be unique")
         pool = [x for x in candidates if x.asset_id not in previously_selected]
-        if strategy == "least_played":
-            pool.sort(key=lambda x: (counts.get(x.asset_id, 0), x.duration_seconds,
-                                     _stable(seed, x.asset_id), x.asset_id))
-        elif strategy == "complete_rotation":
-            pool.sort(key=lambda x: (counts.get(x.asset_id, 0),
+        if strategy in {"least_played", "complete_rotation"}:
+            rotation = counts if isinstance(counts, AdRotation) else AdRotation(counts)
+            # New clips start one turn behind the lowest existing score.
+            # The oldest reservation wins ties, including after a rescan.
+            start = max(0, min((rotation.scores[x.asset_id] for x in pool
+                                if x.asset_id in rotation.scores), default=0) - 1)
+            pool.sort(key=lambda x: (rotation.scores.get(x.asset_id, start),
+                                     rotation.last.get(x.asset_id, 0),
+                                     x.duration_seconds if strategy == "least_played" else 0,
                                      _stable(seed, x.asset_id), x.asset_id))
         elif strategy == "smallest":
             pool.sort(key=lambda x: (x.duration_seconds, _stable(seed, x.asset_id)))
@@ -392,6 +448,11 @@ class AdSelectionEngine:
                 item = min(fitting, key=lambda x: (
                     remaining - min(x.duration_seconds, remaining),
                     -x.duration_seconds, _stable(seed, x.asset_id)))
+            elif strategy in {"least_played", "complete_rotation"} and not selected:
+                # Do this after fit checks. A single fitting clip must still
+                # play, and the previous clip may fill a later slot here.
+                item = next((x for x in fitting
+                             if rotation.last.get(x.asset_id) != rotation.position), fitting[0])
             else:
                 item = fitting[0]
             trimmed = max(0.0, item.duration_seconds - remaining)
@@ -580,7 +641,8 @@ class BreakPlanStore:
         self.close()
         self.__init__(self.path)
 
-    def reconcile_calendar(self, channel_number: int, contracts: list[dict], *, at: datetime, valid_occurrences=None) -> None:
+    def reconcile_calendar(self, channel_number: int, contracts: list[dict], *, at: datetime,
+                           valid_occurrences=None, unchanged_schedule_policy=None) -> None:
         """Retire the unstarted affected suffix independently of ad policy edits."""
         row = self.connection.execute("SELECT payload FROM ad_calendar_state WHERE channel_number=?", (channel_number,)).fetchone()
         prior = json.loads(row[0]) if row else []
@@ -605,6 +667,17 @@ class BreakPlanStore:
                     and (key not in new or item.get('parent') != new[key].get('parent'))):
                 raise ValueError("This edit changes a show that is already airing. Keep that show and edit its following range.")
         earliest = min((datetime.fromisoformat((old.get(key) or new[key])['start']) for key in changed), default=None)
+        if earliest is not None and unchanged_schedule_policy is not None:
+            # A folder rescan changes the fingerprint of every block. Let
+            # apply_policy_revision replan those breaks, preserving any that
+            # the viewer already watched ahead. Removed shows are still
+            # checked below, even when a policy change coincides with an edit.
+            prior_policy = self.connection.execute(
+                "SELECT policy_revision FROM ad_break_policy_state WHERE channel_number=?",
+                (channel_number,),
+            ).fetchone()
+            if prior_policy and prior_policy[0] != unchanged_schedule_policy:
+                earliest = None
         rows = self.connection.execute("SELECT plan_id, occurrence_id, scheduled_at FROM ad_break_plans WHERE channel_number=? AND plan_id NOT IN (SELECT plan_id FROM ad_retired_plans)", (channel_number,)).fetchall()
         remove = [plan_id for plan_id, occurrence, begins in rows
                   if datetime.fromisoformat(begins) >= instant and
@@ -697,7 +770,7 @@ class BreakPlanStore:
         self.connection.commit()
 
     def apply_policy_revision(
-        self, channel_number: int, revision: str, *, at: datetime
+        self, channel_number: int, revision: str, *, at: datetime, preserve_timed: bool = False
     ) -> bool:
         """Invalidate unstarted plans when ad policy changes; preserve airing plans.
 
@@ -722,6 +795,18 @@ class BreakPlanStore:
                     DELETE FROM ad_break_plans
                     WHERE channel_number = ?
                       AND scheduled_at > ?
+                      -- A Timed show is planned as a unit. Keeping only its
+                      -- started or watched breaks would lose the other slots.
+                      AND occurrence_id NOT IN (
+                          SELECT p.occurrence_id FROM ad_break_plans p
+                          JOIN ad_plan_metadata m ON m.plan_id = p.plan_id
+                          WHERE ? AND p.channel_number = ?
+                            AND p.plan_id NOT IN (SELECT plan_id FROM ad_retired_plans)
+                            AND json_extract(m.payload, '$.rotation_revision') <> ''
+                            AND (p.scheduled_at <= ?
+                                 OR p.plan_id IN (SELECT plan_id FROM ad_view_history)
+                                 OR p.plan_id IN (SELECT plan_id FROM ad_view_progress))
+                      )
                       AND plan_id NOT IN (
                           SELECT DISTINCT plan_id FROM ad_break_history
                       )
@@ -732,7 +817,7 @@ class BreakPlanStore:
                           SELECT DISTINCT plan_id FROM ad_view_progress
                       )
                       AND plan_id NOT IN (SELECT plan_id FROM ad_retired_plans)
-                """, (int(channel_number), updated))
+                """, (int(channel_number), updated, preserve_timed, int(channel_number), updated))
             self.connection.execute("""
                 INSERT INTO ad_break_policy_state
                     (channel_number, policy_revision, updated_at)
@@ -961,7 +1046,7 @@ class BreakPlanStore:
         rows = self.connection.execute(query + " GROUP BY h.asset_id", params).fetchall()
         return {str(asset): int(count) for asset, count in rows}
 
-    def rotation_counts(self, channel_number: int, *, before: datetime) -> dict[str, int]:
+    def rotation_counts(self, channel_number: int, *, before: datetime) -> AdRotation:
         """Count committed reservations before a new break, never viewer activity.
 
         A future Guide projection and a live tune must make identical rotation
@@ -988,49 +1073,55 @@ class BreakPlanStore:
         max_rowid = self.connection.execute(
             "SELECT COALESCE(MAX(rowid), 0) FROM ad_break_plans").fetchone()[0]
         cached = self._rotation_cache.get(channel)
+        # A backdated insertion changes the order, not just the totals.
+        # Rebuild if an imported or repaired plan predates the cursor.
+        if cached and max_rowid > cached["max_rowid"] and self.connection.execute(
+            "SELECT 1 FROM ad_break_plans WHERE rowid > ? AND channel_number = ? "
+            "AND scheduled_at < ? LIMIT 1",
+            (cached["max_rowid"], channel, cached["through"]),
+        ).fetchone():
+            cached = None
         if (cached is None or cached["version"] != version
                 or max_rowid < cached["max_rowid"] or through < cached["through"]):
             counts = self._rotation_counts_full(channel, through)
             self._rotation_cache[channel] = {"version": version, "max_rowid": max_rowid,
-                                             "through": through, "counts": dict(counts)}
+                                             "through": through, "counts": counts.copy()}
             return counts
         counts = cached["counts"]
-        if max_rowid > cached["max_rowid"]:
-            # Plans inserted since the last call that fall inside the range
-            # already counted. Later ones are picked up by the range below.
-            self._add_plan_counts(counts, self.connection.execute(
-                "SELECT payload FROM ad_break_plans WHERE rowid > ? AND channel_number = ? "
-                "AND scheduled_at < ? AND plan_id NOT IN (SELECT plan_id FROM ad_retired_plans)",
-                (cached["max_rowid"], channel, cached["through"])))
         if through > cached["through"]:
             self._add_plan_counts(counts, self.connection.execute(
-                "SELECT payload FROM ad_break_plans WHERE channel_number = ? "
-                "AND scheduled_at >= ? AND scheduled_at < ? "
-                "AND plan_id NOT IN (SELECT plan_id FROM ad_retired_plans)",
+                self._rotation_query(bounded=True),
                 (channel, cached["through"], through)))
         cached.update(max_rowid=max_rowid, through=through)
-        return dict(counts)
+        return counts.copy()
 
     @staticmethod
-    def _add_plan_counts(result: dict[str, int], rows) -> None:
-        for (payload,) in rows:
+    def _add_plan_counts(result: AdRotation, rows) -> None:
+        for payload, aired_asset in rows:
+            if aired_asset is not None:
+                result.record(aired_asset)
+                continue
             for segment in json.loads(payload):
                 if segment.get("event_type", "advertisement") != "advertisement":
                     continue
-                asset_id = segment["asset_id"]
-                result[asset_id] = result.get(asset_id, 0) + 1
+                result.record(segment["asset_id"])
 
-    def _rotation_counts_full(self, channel_number: int, before: str) -> dict[str, int]:
-        result = {str(asset): int(count) for asset, count in self.connection.execute("""
-            SELECT h.asset_id, COUNT(*) FROM ad_break_history h
-            JOIN ad_retired_plans r ON h.plan_id = r.plan_id
-            JOIN ad_break_plans p ON p.plan_id = h.plan_id WHERE p.channel_number = ?
-            GROUP BY h.asset_id
-        """, (channel_number,))}
+    @staticmethod
+    def _rotation_query(*, bounded: bool = False) -> str:
+        since = "AND p.scheduled_at >= ?" if bounded else ""
+        return (
+            "SELECT p.payload, h.asset_id FROM ad_break_plans p "
+            "LEFT JOIN ad_retired_plans r ON r.plan_id = p.plan_id "
+            "LEFT JOIN ad_break_history h ON h.plan_id = r.plan_id "
+            f"WHERE p.channel_number = ? {since} AND p.scheduled_at < ? "
+            "AND (r.plan_id IS NULL OR h.asset_id IS NOT NULL) "
+            "ORDER BY p.scheduled_at, p.plan_id, h.segment_index"
+        )
+
+    def _rotation_counts_full(self, channel_number: int, before: str) -> AdRotation:
+        result = AdRotation()
         self._add_plan_counts(result, self.connection.execute(
-            "SELECT payload FROM ad_break_plans WHERE channel_number = ? "
-            "AND scheduled_at < ? AND plan_id NOT IN (SELECT plan_id FROM ad_retired_plans) ORDER BY scheduled_at, plan_id",
-            (channel_number, before)))
+            self._rotation_query(), (channel_number, before)))
         return result
 
     def save_program_clock(self, occurrence_id: str, channel_number: int, *,

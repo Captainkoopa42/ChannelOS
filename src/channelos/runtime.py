@@ -398,12 +398,23 @@ class CalendarTimeline:
                 else:
                     rotation = SimpleRotation(self.ad_media, self.advertising, self.channel_number,
                                               store=self.break_store, before=start)
+                    # Only relax fit for a previously valid fixed window whose
+                    # folder queue changed. New or repacked schedules stay strict.
+                    fit_fixed_window = bool(
+                        next_start and saved and saved['revision'] != self.ad_revision
+                        and saved['breaks'] and saved['breaks'][0].get('rotation_revision') != rotation.revision
+                        and datetime.fromisoformat(saved['end_utc']) <= next_start
+                        and snapshot_matches(saved, self.programs[index].media, start, saved['revision'],
+                                             self.channel_number, self.ad_media, allow_legacy_ads=True,
+                                             program_media=tuple(p.media for p in self.filler.programs))
+                    )
                     try:
                         existing, _ = plan_program(
                             self.programs[index].media, start, self.advertising, self.ad_revision,
                             self.channel_number, occurrence_id, rotation, next_start=next_start,
                             activation=self.break_store.policy_activation(self.channel_number) if self.break_store else None,
                             filler_media=tuple(p.media for p in self.filler.programs),
+                            fit_fixed_window=fit_fixed_window,
                         )
                     except ValueError as exc:
                         raise ChannelRuntimeError(str(exc)) from exc
@@ -1786,7 +1797,9 @@ class ChannelRuntime:
                                       "parent": [block.asset_id, timeline.programs[index].duration_seconds]})
                 try:
                     break_store.reconcile_calendar(channel.definition.channel, contracts,
-                        at=require_aware_utc(now or utc_now()), valid_occurrences=valid_occurrences)
+                        at=require_aware_utc(now or utc_now()), valid_occurrences=valid_occurrences,
+                        unchanged_schedule_policy=timeline.ad_revision if previous_clock is not None
+                        and previous_clock.schedule_signature == signature else None)
                 except ValueError as exc:
                     break_store.close()
                     raise ChannelRuntimeError(str(exc)) from exc
@@ -1800,6 +1813,8 @@ class ChannelRuntime:
                 channel.definition.channel,
                 advertising_signature(channel),
                 at=revision_time,
+                preserve_timed=(channel.definition.advertising.enabled
+                                and channel.definition.advertising.setup_mode == "timed"),
             ):
                 policy_revision_changed_at = revision_time
             if programming.mode in {"sequential", "shuffle"}:

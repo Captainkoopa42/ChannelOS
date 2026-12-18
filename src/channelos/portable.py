@@ -151,7 +151,7 @@ def path_tree(value: Any, transform: Callable[[str], str], *, key: str = "") -> 
         return {name: path_tree(item, transform, key=name) for name, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [transform(str(item)) if key == "source_paths" else path_tree(item, transform) for item in value]
-    if isinstance(value, str) and key in {"path", "media_path", "source_root"} and value:
+    if isinstance(value, str) and key in {"path", "media_path", "source_root", "radio_visual_path"} and value:
         return transform(value)
     return value
 

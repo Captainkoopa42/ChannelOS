@@ -22,6 +22,7 @@ PlannerDatePicker 1.0 PlannerDatePicker.qml
 PlannerMediaBin 1.0 PlannerMediaBin.qml
 PortableDriveNotice 1.0 PortableDriveNotice.qml
 PortableSetupDialog 1.0 PortableSetupDialog.qml
+RadioVisualEditor 1.0 RadioVisualEditor.qml
 SettingsScreen 1.0 SettingsScreen.qml
 StartupWindow 1.0 StartupWindow.qml
 ThemeBuilder 1.0 ThemeBuilder.qml

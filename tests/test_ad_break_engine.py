@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from channelos.ad_break_engine import (
-    AdCandidate, AdSelectionEngine, BreakOpportunityScheduler, BreakPlan,
+    AdCandidate, AdRotation, AdSelectionEngine, BreakOpportunityScheduler, BreakPlan,
     BreakPlanStore, BreakPolicy, PlannedSegment, ProgramOccurrence,
 )
 
@@ -39,6 +41,44 @@ def test_least_played_and_complete_rotation_use_history():
     rotation = engine.select(candidates, 20, strategy="complete_rotation",
                              play_counts=counts, seed="stable")
     assert [x.asset_id for x in rotation] == ["ad-2", "ad-1"]
+
+
+@pytest.mark.parametrize("strategy", ["least_played", "complete_rotation"])
+def test_new_clips_join_old_count_only_checkpoint_without_burst(strategy):
+    counts = AdRotation.restore({"a": 12, "b": 12})
+    pool = tuple(AdCandidate(key, 10) for key in "abcd")
+    engine = AdSelectionEngine()
+    picks = []
+    for _ in range(8):
+        chosen, = engine.select(pool, 10, strategy=strategy, play_counts=counts)
+        picks.append(chosen.asset_id)
+        counts.record(chosen.asset_id)
+        counts = AdRotation.restore(counts.snapshot())
+    assert set(picks[:4]) == set(picks[4:]) == set("abcd")
+    assert dict(counts) == {"a": 14, "b": 14, "c": 2, "d": 2}
+
+
+@pytest.mark.parametrize("strategy", ["least_played", "complete_rotation"])
+def test_rotation_honors_fit_before_avoiding_a_repeat(strategy):
+    counts = AdRotation()
+    for _ in range(30):
+        counts.record("short")
+    pool = (AdCandidate("short", 10), AdCandidate("long", 15), AdCandidate("medium", 14))
+    engine = AdSelectionEngine()
+
+    def pick(seconds):
+        selected = engine.select(pool, seconds, strategy=strategy, play_counts=counts)
+        for segment in selected:
+            counts.record(segment.asset_id)
+        return [s.asset_id for s in selected]
+
+    assert pick(9) == []
+    assert pick(10) == ["short"]
+    assert set(pick(15) + pick(15) + pick(15)) == {"short", "long", "medium"}
+    previous = max(counts.last, key=counts.last.get)
+    combined = pick(39)
+    assert len(set(combined)) == 3 and combined[0] != previous
+    assert counts["short"] == 33
 
 
 def test_smoosh_trims_only_within_configured_limit():
@@ -221,7 +261,6 @@ def test_air_ledger_only_advances_after_scheduled_completion(tmp_path):
 
 
 def test_view_history_is_separate_and_requires_proven_consumption(tmp_path):
-    import pytest
 
     store = BreakPlanStore(tmp_path / "views.db")
     start = datetime(2026, 10, 30, 12, tzinfo=UTC)
@@ -273,7 +312,9 @@ def test_incremental_rotation_counts_always_match_a_full_recount(tmp_path):
 
     def check(channel, at):
         expected = store._rotation_counts_full(channel, at.isoformat())
-        assert store.rotation_counts(channel, before=at) == expected
+        actual = store.rotation_counts(channel, before=at)
+        assert actual == expected
+        assert actual.snapshot() == expected.snapshot()
 
     cursor = base
     for step in range(400):

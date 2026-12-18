@@ -244,14 +244,21 @@ def resolve_channel(channel: ChannelDefinition, library: MediaLibrary, *,
                     ad_media.append(indexed_ads[asset_id])
     if not channel.advertising.placements or channel.advertising.setup_mode != "advanced":
         ad_media = [item for item in ad_media if item.asset.asset_id not in channel.advertising.excluded_asset_ids]
+    if not channel.presentation.radio_enabled:
+        ad_media = [item for item in ad_media if item.location.path.suffix.casefold() != ".mp3"]
     indexed: list[IndexedMedia] = []
     advertising_ids = configured_ad_ids | {item.asset.asset_id for item in ad_media}
     seen_locations: set[str] = set()
+    radio_enabled = channel.presentation.radio_enabled
+    visual_path = channel.presentation.radio_visual_path if radio_enabled else None
+    visual_key = normalize_path(visual_path)[1] if visual_path is not None else None
     for source in channel.sources:
         for item in source_media(source.path):
             if item.asset.asset_id in advertising_ids:
                 continue
-            if item.location.path_key in seen_locations:
+            if not radio_enabled and item.location.path.suffix.casefold() == ".mp3":
+                continue
+            if item.location.path_key == visual_key or item.location.path_key in seen_locations:
                 continue
             seen_locations.add(item.location.path_key)
             indexed.append(item)

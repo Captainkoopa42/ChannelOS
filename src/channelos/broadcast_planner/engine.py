@@ -602,6 +602,9 @@ class Compiler:
                 if interval.ad_snapshot:
                     from ..simple_ads import snapshot_plans
                     ads = snapshot_plans(interval.ad_snapshot)
+                    if self.ads:
+                        for ad in ads:
+                            self.ads.reserve(ad.segments)
                 elif interval.historical and self.ads and not self._suspended(pauses,kind='advertising'):
                     hard = min(interval.hard_end or end+timedelta(days=1),intervals[index+1].start if index+1<len(intervals) else end+timedelta(days=1))
                     before_ads = self.ads.snapshot()

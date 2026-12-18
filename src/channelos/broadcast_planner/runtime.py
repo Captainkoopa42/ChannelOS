@@ -206,6 +206,8 @@ class PlannerTimeline:
             if existing['activation_at']:
                 self.activation = datetime.fromisoformat(existing['activation_at'])
                 self.initial_seed = json.loads(existing['seed']) if existing['seed'] else None
+                if existing['status'] == 'pending' and self.initial_seed:
+                    self._refresh_pending_ads(now)
             with self.store.connect() as connection:
                 self._supersede_unstarted(connection,now)
             return
@@ -250,6 +252,31 @@ class PlannerTimeline:
     def _supersede_unstarted(self,connection,now):
         connection.execute("UPDATE planner_revisions SET status='superseded' WHERE channel_number=? AND revision!=? AND status IN ('active','pending') AND (activation_at IS NULL OR activation_at>?)",
                            (self.number,self.revision,now.isoformat()))
+
+    def _refresh_pending_ads(self, now):
+        # A folder rescan can change the outgoing revision's projected breaks
+        # between staging an edit and activating it. Leave earned rows alone.
+        ads = self.initial_seed.get('ads')
+        if not ads:
+            return
+        previous = self._revision_at(self.activation - timedelta(microseconds=1))
+        if previous is None:
+            return
+        # Older advanced seeds lack a signature and need one projection on
+        # upgrade. Simple queues also lack it and use their own resume logic.
+        settings = previous.channel.definition.advertising
+        if not settings.enabled or settings.setup_mode != 'advanced':
+            return
+        if planner_ad_signature(previous.channel) == ads.get('projected_signature'):
+            return
+        reset = self.rules.edit_effect == 'next_cycle'
+        if reset and now < self.activation:
+            # Different spot lengths can move the final break's safe end.
+            self.activation = previous.next_cycle_after(now) or self.activation
+        self.initial_seed = previous.migration_seed(self.rules, self.activation, reset=reset)
+        with self.store.connect() as connection:
+            connection.execute("UPDATE planner_revisions SET activation_at=?,seed=? WHERE channel_number=? AND revision=? AND status='pending'",
+                               (self.activation.isoformat(),json.dumps(self.initial_seed),self.number,self.revision))
 
     def _new_compiler(self, *, seed=None):
         ads = AdPlanner(tuple(self.media.values()),self.channel.ad_media,self.channel.definition.advertising,
@@ -325,13 +352,18 @@ class PlannerTimeline:
         day = at.astimezone(get_zone(self.rules.timezone)).date()
         if day in self._days and any(s.starts_at<=at<s.ends_at for s in self._days[day].segments):
             return self._days[day]
+        plan, _ = self._project_day(at)
+        self._remember(plan)
+        return plan
+
+    def _project_day(self, at, *, until=None):
+        day = at.astimezone(get_zone(self.rules.timezone)).date()
         compiler = self._new_compiler(seed=self._checkpoint(at))
         # A projection is bounded and detached; no future decisions are stored.
         for _ in range(36601):
-            plan = compiler.day()
+            plan = compiler.day(until=until)
             if plan.day >= day or plan.end > at:
-                self._remember(plan)
-                return plan
+                return plan, compiler
         raise PlannerValidationError('Broadcast Planner requires a checkpoint for this date; the 100-year projection limit was reached.')
 
     def _revision_at(self, at):
@@ -523,7 +555,14 @@ class PlannerTimeline:
         with self.store.connect() as connection:
             rows = connection.execute("SELECT payload FROM planner_occurrences WHERE channel_number=? AND kind='program' AND ends_at<=? ORDER BY ends_at",(self.number,activation.isoformat())).fetchall()
         segments = [Segment.from_mapping(json.loads(r[0])) for r in rows]
-        plan = self._day_at(activation-timedelta(microseconds=1))
+        cutoff = activation-timedelta(microseconds=1)
+        settings = self.channel.definition.advertising
+        if settings.enabled and settings.setup_mode == 'advanced':
+            # The checkpoint already includes all ads reserved for a program
+            # in progress. Project only the old revision's remaining starts.
+            plan, previous = self._project_day(cutoff, until=cutoff)
+        else:
+            plan = self._day_at(cutoff)
         segments.extend(s for s in plan.segments if s.ends_at<=activation)
         latest_cycle = max((s.cycle for s in segments),default=0)
         compiler.cycle_index = latest_cycle+int(reset)
@@ -551,7 +590,10 @@ class PlannerTimeline:
                 compiler.content_seconds[track.id] = sum((s.ends_at-s.starts_at).total_seconds() for s in track_segments if s.kind=='program')
                 compiler.occupied_seconds[track.id] = sum((s.ends_at-s.starts_at).total_seconds() for s in track_segments)
         seed = compiler.snapshot()
-        if self.channel.definition.advertising.enabled:
+        if settings.enabled and settings.setup_mode == 'advanced':
+            seed['ads'] = previous.ads.snapshot()
+            seed['ads']['projected_signature'] = previous.ads.revision
+        elif settings.enabled:
             from ..ad_break_engine import BreakPlanStore
             from ..ad_scheduling import eligible_media
             from ..simple_ads import SimpleRotation

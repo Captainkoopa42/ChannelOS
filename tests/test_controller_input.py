@@ -423,3 +423,55 @@ def test_threaded_backend_starts_off_the_gui_thread_and_samples() -> None:
     backend.stop()
     assert reading is not None and reading.controller_id == "sdl:9"
     assert started_on == ["ChannelOS controller"]
+
+
+def test_capture_entry_and_exit_do_not_reuse_already_held_buttons() -> None:
+    def reading(*buttons):
+        return ControllerReading("pad:1", "Test pad", snapshot(*buttons))
+    seen, raw = [], []
+    hub = ControllerInputHub(ScriptedBackend([
+        reading(), reading(GamepadButton.SOUTH), reading(GamepadButton.SOUTH),
+        reading(), reading(GamepadButton.EAST), reading(GamepadButton.EAST),
+        reading(), reading(GamepadButton.EAST),
+    ]), seen.append)
+    hub.poll(now=0)
+    hub.poll(now=.1)
+    assert [command.intent for command in seen] == [ControlIntent.SELECT]
+    hub.set_capture(raw.append)
+    hub.poll(now=.2)
+    assert raw == [] and len(seen) == 1, "opening button must not select another item"
+    hub.poll(now=.3)
+    hub.poll(now=.4)
+    assert raw == ["east"] and seen[-1].intent is ControlIntent.BACK
+    hub.set_capture(None)
+    hub.poll(now=.5)
+    assert len(seen) == 2, "closing button must not navigate out of Settings"
+    hub.poll(now=.6)
+    hub.poll(now=.7)
+    assert [command.intent for command in seen] == [ControlIntent.SELECT, ControlIntent.BACK, ControlIntent.BACK]
+
+
+def test_windows_backend_falls_back_on_live_xinput_and_keeps_non_xbox_sdl() -> None:
+    xbox_sdl = ControllerReading("sdl:1", "Xbox", snapshot(), family="xbox")
+    xbox_xinput = ControllerReading("xinput:0", "Xbox", snapshot(GamepadButton.SOUTH), family="xbox")
+    ps = ControllerReading("sdl:2", "DualSense", snapshot(), family="playstation")
+    windows = controller_input.WindowsControllerFallback(
+        ScriptedBackend([None, xbox_sdl, None, ps, None]),
+        ScriptedBackend([xbox_xinput, xbox_xinput, None, xbox_xinput]),
+    )
+    assert windows.read_first() == xbox_xinput
+    assert windows.read_first() == xbox_xinput
+    assert windows.read_first() is None
+    assert windows.read_first() == ps
+    assert windows.read_first() == xbox_xinput
+
+
+def test_stale_worker_sample_cannot_keep_disconnected_pad_active(monkeypatch) -> None:
+    backend = object.__new__(controller_input.ThreadedBackend)
+    sample = ControllerReading("sdl:3", "Pad", snapshot(GamepadButton.NORTH))
+    monkeypatch.setattr(controller_input.time, "monotonic", lambda: 10.0)
+    backend._latest = (9.0, sample)
+    assert backend.read_first() is None
+    backend._latest = (9.9, sample)
+    assert backend.read_first() == sample
+

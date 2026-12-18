@@ -274,3 +274,60 @@ def test_library_manager_qml_instantiates_headlessly() -> None:
 
     item.deleteLater()
     app.processEvents()
+
+
+
+def test_source_manager_publishes_completed_scan_without_reopening(tmp_path, monkeypatch):
+    import time
+    from channelos import broadcaster_qt
+    from channelos.scanner import MediaScanner
+    from test_broadcaster import FixedProbe
+    from test_performance_operations import controller_fixture
+
+    app, controller, _ = controller_fixture(tmp_path)
+    host = FakeHost()
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("channelOS", controller)
+    qml_path = Path(channelos.__file__).resolve().parent / "qml" / "LibraryManagerScreen.qml"
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(qml_path)))
+    item = component.create(engine.rootContext())
+    assert item is not None, component.errorString()
+
+    def shown_count():
+        items = item.property("filteredItems")
+        if hasattr(items, "toVariant"):
+            items = items.toVariant()
+        return len(items)
+
+    try:
+        item.setProperty("hostWindow", host)
+        item.setProperty("active", True)
+        app.processEvents()
+        assert shown_count() == 3
+        # Explicit scan completion must republish even if filesystem stat is
+        # unchanged (e.g. a colliding/coarse timestamp or cached volume stat).
+        revision = controller._library.revision()
+        monkeypatch.setattr(controller._library, "revision", lambda: revision)
+        controller.refreshLibrary()
+        monkeypatch.setattr(broadcaster_qt, "MediaScanner",
+                            lambda library: MediaScanner(library, FixedProbe()))
+
+        new = tmp_path / "new-source"
+        new.mkdir()
+        (new / "new-clip.mp4").write_bytes(b"new indexed clip")
+        assert controller.startMediaScan(str(new))["ok"]
+        for _ in range(500):
+            app.processEvents()
+            time.sleep(0.01)
+            if not controller.libraryScan["active"] and controller._scan_thread is None:
+                break
+        assert controller.libraryScan["phase"] == "ready"
+        assert controller._scan_thread is None
+        app.processEvents()
+        assert controller.librarySnapshot["count"] == 4
+        assert shown_count() == 4
+        assert item.property("active") is True
+    finally:
+        item.deleteLater()
+        app.processEvents()
+        controller.stop()

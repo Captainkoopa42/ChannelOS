@@ -48,6 +48,7 @@ class LibVLCMediaProbe:
         media_path = Path(path).expanduser().resolve(strict=False)
         parsed = threading.Event()
         manager = None
+        media = None
 
         def mark_parsed(_event) -> None:
             parsed.set()
@@ -103,6 +104,8 @@ class LibVLCMediaProbe:
                     manager.event_detach(self._vlc.EventType.MediaParsedChanged)
                 except Exception:
                     pass
+            if media is not None:
+                media.release()
 
         if duration_ms <= 0:
             raise MediaProbeError(

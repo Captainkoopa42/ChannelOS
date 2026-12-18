@@ -12,6 +12,103 @@ ApplicationWindow {
     color: Theme.c("#050c15")
     title: "ChannelOS"
 
+    property bool playerDetached: false
+    property alias playerWindow: detachedPlayer
+
+    function toggleFullscreen() {
+        // Qt tracks the screen of the moved top-level window. Use that
+        // window's native fullscreen transition, preserving its normal frame.
+        var target = playerDetached ? detachedPlayer : root
+        if (target.visibility === Window.FullScreen)
+            target.showNormal()
+        else
+            target.showFullScreen()
+    }
+
+    function togglePlayer() {
+        if (playerDetached) {
+            if (detachedPlayer.visibility === Window.FullScreen)
+                detachedPlayer.showNormal()
+            externalVideo.window = null
+            playerDetached = false
+            if (root.onDemand.active && (root.screen === "home" || root.screen === "guide"))
+                root.screen = "ondemand"
+            liveVideoContainer.window = channelOSVideoWindow
+            liveVideoContainer.ensurePolished()
+            detachedPlayer.hide()
+            if (root.visibility === Window.Minimized) root.showNormal()
+            root.requestActivate()
+            return
+        }
+        // Only one WindowContainer may own the decoder's native child.
+        // Release it explicitly before assigning it to the other host.
+        detachedPlayer.showNormal()
+        liveVideoContainer.window = null
+        playerDetached = true
+        externalVideo.window = channelOSVideoWindow
+        externalVideo.ensurePolished()
+        detachedPlayer.raise()
+        detachedPlayer.requestActivate()
+    }
+
+    onClosing: {
+        if (playerDetached) {
+            // No next frame is guaranteed during shutdown. Hide the native
+            // child before the top-level windows stop rendering.
+            playerDetached = false
+            channelOSVideoWindow.hide()
+            detachedPlayer.hide()
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+D"
+        autoRepeat: false
+        context: Qt.ApplicationShortcut
+        enabled: !root.keyCaptureActive && !root.startupState.active
+        onActivated: root.togglePlayer()
+    }
+    Shortcut {
+        sequence: "F11"
+        autoRepeat: false
+        context: Qt.ApplicationShortcut
+        enabled: !root.keyCaptureActive
+        onActivated: root.toggleFullscreen()
+    }
+
+    Window {
+        id: detachedPlayer
+        objectName: "detachedPlayer"
+        transientParent: null
+        flags: Qt.Window
+        visible: false
+        width: 960
+        height: 540
+        minimumWidth: 320
+        minimumHeight: 180
+        title: "ChannelOS Player    •    F11  Fullscreen    •    Ctrl+D  Return"
+        color: root.appBackground
+        onClosing: function(close) {
+            if (root.playerDetached) {
+                close.accepted = false
+                root.togglePlayer()
+            }
+        }
+        Text {
+            anchors.centerIn: parent
+            text: root.playback.eventType === "offair" ? "Off air" : "Choose a channel or video in ChannelOS"
+            font.pixelSize: 18
+            color: root.textSecondary
+        }
+        WindowContainer {
+            id: externalVideo
+            objectName: "externalVideo"
+            anchors.fill: parent
+            visible: root.playerDetached && (root.onDemand.active
+                      || (root.playback.eventType !== "offair" &&
+                          (root.playback.active || root.screen === "live" || root.screen === "ondemand")))
+        }
+    }
+
     readonly property color appBackground: Theme.c("#050c15")
     readonly property color panel: Theme.c("#081625")
     readonly property color panelRaised: Theme.c("#0d2035")
@@ -77,7 +174,15 @@ ApplicationWindow {
         readonly property bool wanted: Boolean(root.startupState.active) && root.startupState.firstReady === false
         visible: opacity > 0
         opacity: wanted ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 420 } }
+        // On quick starts the first channel is ready mid-hop. Give the TV
+        // time to land during the fade while the rest of the lineup loads.
+        Behavior on opacity {
+            NumberAnimation {
+                readonly property bool dancing: mainBoot.effectiveStyle === "tv" && !mainBoot.reducedMotion
+                duration: dancing ? mainBoot.hopDuration : 420
+                easing.type: dancing ? Easing.InQuad : Easing.Linear
+            }
+        }
         loadingStyle: String(root.settingsSnapshot.loadingStyle || "tv")
         showStatic: String(root.settingsSnapshot.bootVideo || "static") !== "off"
         reducedMotion: Boolean(root.settingsSnapshot.reducedMotion)
@@ -814,6 +919,7 @@ ApplicationWindow {
     // playback only receives the contained QWindow handle.
     WindowContainer {
         id: liveVideoContainer
+        objectName: "embeddedVideo"
 
         // Keep the Guide geometry on the path already validated on Windows.
         // Home uses the same root-coordinate idea, but its native surface is
@@ -825,7 +931,7 @@ ApplicationWindow {
             root.screen === "live" || root.screen === "ondemand"
         readonly property bool showHomePreview:
             root.screen === "home"
-            && root.homeTelevision.mode !== "static"
+            && (root.homeTelevision.mode !== "static" || root.onDemand.active)
         readonly property bool showGuidePreview:
             root.screen === "guide" && Boolean(root.playback.active)
 
@@ -858,10 +964,53 @@ ApplicationWindow {
         // Keep the native child alive while an error is shown. Destroying or
         // hiding the target in response to a presentation warning prevents
         // libVLC from recovering on its existing surface.
-        visible: (fullPresentation || showHomePreview || showGuidePreview)
-                 && root.playback.eventType !== "offair"
+        // The native Windows child sits above every QML layer, even at
+        // z: 400. Show it after the last boot frame. The startup gate still
+        // waits for the child to be exposed before attaching the decoder.
+        visible: !mainBoot.visible && !root.playerDetached && (fullPresentation || showHomePreview || showGuidePreview
+                 || (root.screen === "home" && root.onDemand.active))
+                 && (root.onDemand.active || root.playback.eventType !== "offair")
         window: channelOSVideoWindow
         z: 50
+    }
+
+    Rectangle {
+        z: 51
+        visible: root.playerDetached && (liveVideoContainer.fullPresentation
+                 || root.screen === "home" || root.screen === "guide")
+        x: root.screen === "home" ? homeLeft.width + 24 : liveVideoContainer.x
+        y: root.screen === "home" ? 24 : liveVideoContainer.y
+        width: root.screen === "home" ? homePreview.width - 12 : liveVideoContainer.width
+        height: root.screen === "home" ? homeVideoSlot.height : liveVideoContainer.height
+        color: root.panel
+        Column {
+            anchors.centerIn: parent
+            spacing: 12
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Video in separate window"
+                font.pixelSize: parent.parent.width > 500 ? 26 : 15
+                font.weight: Font.DemiBold
+                color: root.textPrimary
+            }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 8
+                ChannelButton {
+                    text: "Return Video"
+                    highlighted: true
+                    onClicked: {
+                        if (root.onDemand.active) root.screen = "ondemand"
+                        root.togglePlayer()
+                    }
+                }
+                ChannelButton {
+                    visible: liveVideoContainer.fullPresentation
+                    text: "Home"
+                    onClicked: root.screen = "home"
+                }
+            }
+        }
     }
 
     Rectangle {

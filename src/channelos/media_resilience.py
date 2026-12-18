@@ -60,16 +60,15 @@ def _transient_available_media(
     rebuilding identity, metadata, schedules, or watch history.
     """
 
-    root_available: dict[str, bool] = root_availability if root_availability is not None else {}
+    root_available: dict[Path, bool] = root_availability if root_availability is not None else {}
     selected: list[IndexedMedia | None] = []
     unavailable: list[tuple[int, IndexedMedia]] = []
     for media in resolved.media:
         root = media.location.source_root
-        _, root_key = normalize_path(root)
-        available = root_available.get(root_key)
+        available = root_available.get(root)
         if available is None:
             available = root.exists()
-            root_available[root_key] = available
+            root_available[root] = available
         if available:
             selected.append(media)
             continue
@@ -97,11 +96,10 @@ def _transient_available_media(
                 ):
                     continue
                 alternate_root = location.source_root
-                _, alternate_root_key = normalize_path(alternate_root)
-                alternate_available = root_available.get(alternate_root_key)
+                alternate_available = root_available.get(alternate_root)
                 if alternate_available is None:
                     alternate_available = alternate_root.exists()
-                    root_available[alternate_root_key] = alternate_available
+                    root_available[alternate_root] = alternate_available
                 if alternate_available:
                     selected[index] = replace(media, location=location)
                     break

@@ -307,7 +307,8 @@ def test_settings_tabs_group_rows_and_switch_with_controls() -> None:
         assert general[0] == "displayMode" and "controllerEnabled" not in general and "audioOutput" not in general
         # Every setting appears on exactly one tab.
         everything = evaluate("allRows.map(function(r) { return r.key })")
-        assert len(everything) == len(set(everything)) == 43
+        assert general[1] == "videoWindow"
+        assert len(everything) == len(set(everything)) == 44
 
         host.settingsSelection = 3
         evaluate('handleControllerIntent("CHANNEL_UP")')

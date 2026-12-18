@@ -6,6 +6,8 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -23,8 +25,10 @@ RUNTIME_LOCK_PATH = PACKAGING_ROOT / "runtime-lock.json"
 SPEC_PATH = PACKAGING_ROOT / "ChannelOS.spec"
 REQUIRED_VLC_FILES = ("libvlc.dll", "libvlccore.dll")
 RUNTIME_DOWNLOAD_ATTEMPTS = 3
-# The public name of this build (archive, release tag and notes).
-RELEASE_LABEL = "2.0.0-beta.1"
+# Read the checkout directly. An old editable install can have stale metadata.
+SOURCE_VERSION = runpy.run_path(str(PROJECT_ROOT / "src/channelos/__init__.py"))["__version__"]
+RELEASE_LABEL = re.sub(r"(?<=\d)b(\d+)", r"-beta.\1", SOURCE_VERSION)
+SOURCE_NAME = f"ChannelOS-{RELEASE_LABEL}-source.zip"
 PACKAGE_LICENSE_DOCUMENTS = (
     "LICENSE.md",
     "THIRD_PARTY_NOTICES.md",
@@ -287,14 +291,16 @@ def copy_release_documents(package_root: Path) -> None:
         output = licenses / Path(relative).name
         shutil.copy2(source, output)
 
-    for relative in (f"docs/releases/v{RELEASE_LABEL}.md", "docs/releases/WINDOWS_0.0.7_ACCEPTANCE.md"):
+    for relative in (f"docs/releases/v{RELEASE_LABEL}.md", "docs/releases/V2_BETA_HANDS_ON.md"):
         target = package_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(PROJECT_ROOT / relative, target)
 
     for filename in ("LGPL-2.1.txt", "LGPL-3.0.txt", "PYTHON.txt"):
         shutil.copy2(PACKAGING_ROOT / "licenses" / filename, licenses / filename)
-    shutil.copy2(PACKAGING_ROOT / "README-WINDOWS.txt", package_root / "README-WINDOWS.txt")
+    guide = (PACKAGING_ROOT / "README-WINDOWS.txt").read_text(encoding="utf-8")
+    guide = guide.replace("@RELEASE@", RELEASE_LABEL).replace("@SOURCE@", SOURCE_NAME)
+    (package_root / "README-WINDOWS.txt").write_text(guide, encoding="utf-8")
     shutil.copy2(
         PACKAGING_ROOT / "REPLACING-LGPL-LIBRARIES.md",
         licenses / "REPLACING-LGPL-LIBRARIES.md",
@@ -309,7 +315,41 @@ def _git_commit() -> str:
         capture_output=True,
         check=False,
     )
-    return result.stdout.strip() if result.returncode == 0 else "unknown"
+    commit = result.stdout.strip()
+    if result.returncode or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise PackageError("Build a release from a Git checkout with a known commit.")
+    changes = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=PROJECT_ROOT, text=True, capture_output=True, check=True,
+    ).stdout
+    if changes:
+        raise PackageError("Commit the source changes before packaging:\n" + changes[:1200])
+    return commit
+
+
+def check_distribution() -> None:
+    installed = importlib.metadata.version("channelos")
+    if installed != SOURCE_VERSION:
+        raise PackageError(
+            f"Installed ChannelOS {installed} differs from {SOURCE_VERSION}. "
+            "Refresh the editable install with python -m pip install -e . --no-deps."
+        )
+    notes = PROJECT_ROOT / "docs/releases" / f"v{RELEASE_LABEL}.md"
+    if not notes.is_file():
+        raise PackageError(f"Release notes missing for {RELEASE_LABEL}")
+
+
+def ship_source(package_root: Path, commit: str) -> None:
+    """Include a copy of the exact source even when preview hosting ends."""
+    path = package_root / "source" / SOURCE_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "archive", "--format=zip", f"--prefix={SOURCE_NAME[:-4]}/",
+         f"--output={path}", commit], cwd=PROJECT_ROOT, check=True,
+    )
+    with zipfile.ZipFile(path) as archive:
+        if archive.comment != commit.encode("ascii") or archive.testzip() is not None:
+            raise PackageError("Could not verify the matching source archive.")
 
 
 def file_inventory(package_root: Path, *, excluded: Iterable[str] = ()) -> list[dict[str, Any]]:
@@ -347,7 +387,9 @@ def write_bom(
         "schema_version": 1,
         "product": {
             "name": "ChannelOS",
-            "version": importlib.metadata.version("channelos"),
+            "version": SOURCE_VERSION,
+            "release": RELEASE_LABEL,
+            "source": f"source/{SOURCE_NAME}",
             "git_commit": _git_commit(),
             "platform": platform.platform(),
             "python": platform.python_version(),
@@ -379,6 +421,11 @@ def write_bom(
 def validate_package_root(package_root: Path) -> None:
     required = (
         package_root / "ChannelOS.exe",
+        package_root / "README-WINDOWS.txt",
+        package_root / "source" / SOURCE_NAME,
+        package_root / "docs/releases" / f"v{RELEASE_LABEL}.md",
+        package_root / "docs/releases/V2_BETA_HANDS_ON.md",
+        package_root / "_internal/channelos/qml/RadioVisualEditor.qml",
         package_root / "runtime" / "vlc" / "libvlc.dll",
         package_root / "runtime" / "vlc" / "libvlccore.dll",
         package_root / "runtime" / "vlc" / "plugins",
@@ -450,6 +497,10 @@ def validate_package_root(package_root: Path) -> None:
         raise PackageError(f"forbidden package files found: {', '.join(forbidden)}")
 
     bom = json.loads((package_root / "PACKAGE-BOM.json").read_text(encoding="utf-8"))
+    product = bom.get("product", {})
+    if (product.get("release") != RELEASE_LABEL or product.get("version") != SOURCE_VERSION
+            or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", product.get("git_commit", ""))):
+        raise PackageError("Package identity does not match this release")
     expected = {item["path"]: item for item in bom["files"]}
     actual = {
         item["path"]: item
@@ -495,6 +546,9 @@ def run_packaged_startup_probe(package_root: Path, build_root: Path) -> None:
             timeout=60,
             check=True,
         )
+        log = (smoke_data / "logs/channelos.log").read_text(encoding="utf-8")
+        if f"version={SOURCE_VERSION} " not in log or "frozen=True" not in log:
+            raise PackageError("Frozen executable reported the wrong version")
     finally:
         if smoke_data.exists():
             shutil.rmtree(smoke_data)
@@ -504,6 +558,8 @@ def build_package(output_directory: Path, supplied_nupkg: Path | None = None) ->
     if os.name != "nt" or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise PackageError("the Windows x64 package must be built on 64-bit Windows")
 
+    check_distribution()
+    commit = _git_commit()
     lock = load_runtime_lock()
     build_root = PROJECT_ROOT / "build" / "windows"
     pyinstaller_dist = build_root / "pyinstaller-dist"
@@ -531,11 +587,19 @@ def build_package(output_directory: Path, supplied_nupkg: Path | None = None) ->
     run_packaged_startup_probe(package_root, build_root)
     copy_release_documents(package_root)
     collect_python_licenses(package_root / "licenses" / "python")
+    ship_source(package_root, commit)
     write_bom(package_root, lock, nupkg, vlc_inventory)
+    if _git_commit() != commit:
+        raise PackageError("Source revision changed during the build")
     validate_package_root(package_root)
 
     archive_base = output_directory / f"ChannelOS-{RELEASE_LABEL}-windows-x64"
     archive = Path(shutil.make_archive(str(archive_base), "zip", output_directory, "ChannelOS"))
+    source = output_directory / SOURCE_NAME
+    shutil.copy2(package_root / "source" / SOURCE_NAME, source)
+    (output_directory / "SHA256SUMS.txt").write_text(
+        "".join(f"{sha256_file(p)}  {p.name}\n" for p in (archive, source)), encoding="ascii"
+    )
     return archive
 
 

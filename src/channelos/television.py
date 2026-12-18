@@ -149,6 +149,14 @@ class TelevisionSession:
             return path
         if self._ad_viewing is not None and self._ad_viewing.event_id != event.event_id:
             self._finish_ad_viewing(decision.observed_at_utc or utc_now())
+        set_radio_visual = getattr(self.backend, "set_radio_visual", None)
+        if set_radio_visual is not None:
+            visual = None
+            if event.event_type == "program" and path.suffix.casefold() == ".mp3":
+                channel = self.runtime.channels[decision.channel_number].channel.definition
+                if channel.presentation.radio_enabled:
+                    visual = channel.presentation.radio_visual_path
+            set_radio_visual(visual)
         if (
             self.loaded_asset_id != asset_id
             or (self.loaded_program_started_at != program_started_at

@@ -277,3 +277,59 @@ ApplicationWindow {{
         host.close()
         app.processEvents()
     assert [m for m in messages if "OnScreenKeyboard.qml" in m] == []
+
+
+def test_settings_qt_router_and_controller_mapper_have_working_exits(controller) -> None:
+    from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, QPointF, Qt
+    from PySide6.QtTest import QTest
+
+    fake = FakeControllerInput()
+    controller.attach_controller_input(fake)
+    app, host, settings, evaluate = _load(controller, "SettingsScreen.qml")
+
+    def send(intent):
+        assert QMetaObject.invokeMethod(settings, "handleControllerIntent",
+                                        Qt.ConnectionType.DirectConnection, Q_ARG(str, intent))
+        app.processEvents()
+
+    def opened():
+        evaluate("controllerMapper.openMapper()")
+        app.processEvents()
+        assert settings.property("controllerMapperOpen") and fake.capture is not None
+
+    try:
+        opened()
+        send("DOWN")
+        send("SELECT")
+        assert evaluate("controllerMapper.listening")
+        fake.capture("east")
+        send("BACK")
+        assert not evaluate("controllerMapper.listening") and settings.property("controllerMapperOpen")
+        send("BACK")
+        assert not settings.property("controllerMapperOpen") and fake.capture is None
+
+        opened()
+        evaluate('controllerMapper.swallowUntil = Date.now() + 10000')
+        send("HOME")
+        assert not settings.property("controllerMapperOpen") and fake.capture is None
+
+        opened()
+        QTest.keyClick(host, Qt.Key.Key_Escape)
+        app.processEvents()
+        assert not settings.property("controllerMapperOpen") and fake.capture is None
+
+        opened()
+        from PySide6.QtQuick import QQuickItem
+        mapper = settings.findChild(__import__("PySide6").QtCore.QObject, "controllerMapper")
+        assert mapper is not None
+        done = mapper.findChild(QQuickItem, "controllerMapperDone")
+        assert done is not None and done.isVisible()
+        where = done.mapToScene(QPointF(done.width() / 2, done.height() / 2))
+        QTest.mouseClick(host, Qt.MouseButton.LeftButton,
+                         pos=QPoint(round(where.x()), round(where.y())))
+        app.processEvents()
+        assert not settings.property("controllerMapperOpen") and fake.capture is None
+    finally:
+        host.close()
+        app.processEvents()
+

@@ -17,7 +17,8 @@ class QtControllerInput(QObject):
     """Qt timer bridge from a native gamepad backend to the couch router."""
 
     CONNECTED_POLL_MS = 16
-    DISCONNECTED_POLL_MS = 1500
+    DISCONNECTED_POLL_MS = 250
+    SUSPENDED_POLL_MS = 1500
 
     def __init__(
         self,
@@ -120,8 +121,9 @@ class QtControllerInput(QObject):
         self._accepting_input = False
         self._window.setProperty("controllerConnected", False)
         self._window.setProperty("controllerName", "")
-        if self._timer.interval() != self.DISCONNECTED_POLL_MS:
-            self._timer.setInterval(self.DISCONNECTED_POLL_MS)
+        self._window.setProperty("controllerFamily", "")
+        if self._timer.interval() != self.SUSPENDED_POLL_MS:
+            self._timer.setInterval(self.SUSPENDED_POLL_MS)
 
     def poll(self) -> None:
         if self._hub is None:

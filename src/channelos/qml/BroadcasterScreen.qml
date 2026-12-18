@@ -148,6 +148,8 @@ Item {
         preserveOrder.checked = false
         repeatDays.value = 0
         numberWidth.value = 3
+        radioVisualField.radioEnabled = false
+        radioVisualField.selectedPath = ""
         clearDraftSources()
 
         if (sourceOptions.length === 1)
@@ -179,6 +181,8 @@ Item {
         preserveOrder.checked = Boolean(channel.preserveEpisodeOrder)
         repeatDays.value = Number(channel.avoidRepeatDays || 0)
         numberWidth.value = Number(channel.numberWidth || 3)
+        radioVisualField.radioEnabled = Boolean(channel.radioEnabled)
+        radioVisualField.selectedPath = String(channel.radioVisualPath || "")
         clearDraftSources()
 
         var channelSources = channel.sources || []
@@ -216,6 +220,8 @@ Item {
             preserveEpisodeOrder: preserveOrder.checked,
             avoidRepeatDays: repeatDays.value,
             numberWidth: numberWidth.value,
+            radioEnabled: radioVisualField.radioEnabled,
+            radioVisualPath: radioVisualField.radioEnabled ? radioVisualField.selectedPath : "",
             sources: sources
         }, classicAds.editorObject())
     }
@@ -1220,6 +1226,13 @@ Item {
                                     border.width: descriptionField.activeFocus ? 2 : 1
                                 }
                             }
+                        }
+
+                        RadioVisualEditor {
+                            id: radioVisualField
+                            width: parent.width
+                            channelApi: channelOS
+                            labelColor: broadcasterRoot.textSecondary
                         }
 
                         Rectangle {

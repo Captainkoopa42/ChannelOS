@@ -156,6 +156,10 @@ def channel_to_mapping(definition: ChannelDefinition) -> dict[str, Any]:
     mapping["presentation"] = {
         "number_width": definition.presentation.number_width,
     }
+    if definition.presentation.radio_enabled:
+        mapping["presentation"]["radio_enabled"] = True
+    if definition.presentation.radio_visual_path is not None:
+        mapping["presentation"]["radio_visual_path"] = str(definition.presentation.radio_visual_path)
     return mapping
 
 
@@ -317,6 +321,11 @@ def definition_from_editor(raw: dict[str, Any]) -> ChannelDefinition:
             ),
         },
     }
+    if "radioEnabled" in raw:
+        mapping["presentation"]["radio_enabled"] = raw["radioEnabled"]
+    visual = str(raw.get("radioVisualPath", "") or "").strip()
+    if visual:
+        mapping["presentation"]["radio_visual_path"] = visual
     if mode == "planner":
         mapping["programming"]["planner"] = raw.get("planner")
     if mode in {"calendar", "planner"}:
@@ -705,6 +714,8 @@ class BroadcasterService:
                         definition.programming.calendar
                     ),
                     "numberWidth": definition.presentation.number_width,
+                    "radioEnabled": definition.presentation.radio_enabled,
+                    "radioVisualPath": str(definition.presentation.radio_visual_path or ""),
                     "sources": [
                         str(source.path)
                         for source in definition.sources
@@ -1268,6 +1279,8 @@ class BroadcasterService:
             "name": definition.name,
             "description": definition.description or "",
             "numberWidth": definition.presentation.number_width,
+            "radioEnabled": definition.presentation.radio_enabled,
+            "radioVisualPath": str(definition.presentation.radio_visual_path or ""),
             "fillerMode": (
                 definition.programming.filler_mode
                 if definition.programming.mode in {"calendar","planner"}

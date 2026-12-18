@@ -31,6 +31,11 @@ class FakeMedia:
         self.manager = FakeEventManager()
         self.complete = complete
         self.stopped = False
+        self.released = False
+
+    def release(self):
+        assert self.manager.detached
+        self.released = True
 
     def event_manager(self):
         return self.manager
@@ -92,6 +97,7 @@ def test_packaged_probe_uses_bounded_async_parse(tmp_path) -> None:
     result = probe.probe(tmp_path / "program.mp4")
 
     assert result.duration_seconds == 12.5
+    assert media.released
     assert result.container_format == "mp4"
     assert media.manager.detached is True
 
@@ -107,4 +113,5 @@ def test_packaged_probe_can_cancel_native_inspection(tmp_path) -> None:
         )
 
     assert media.stopped is True
+    assert media.released
     assert media.manager.detached is True

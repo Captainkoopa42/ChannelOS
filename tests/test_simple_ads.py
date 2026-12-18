@@ -68,6 +68,41 @@ def test_autofill_exact_ads_match_runtime_and_roundtrip(tmp_path, mode):
         runtime.break_store.close()
 
 
+@pytest.mark.parametrize("order", ["sequential", "shuffle"])
+def test_folder_growth_continues_simple_rotation_after_playback_and_guide(tmp_path, order):
+    import hashlib
+    from channelos.probe import MediaProbeResult
+
+    library, _, raw = setup(tmp_path, order=order)
+    definition = definition_from_editor(raw)
+    store = RuntimeStore(tmp_path / "runtime.db")
+    runtime = ChannelRuntime.open(resolve_channel(definition, library), store, now=START)
+    now = START + timedelta(seconds=76)
+    end = START + timedelta(seconds=600)
+    try:
+        runtime.events_between(START, end)
+        runtime.broadcast_at(now)
+        first, = runtime.break_store.play_counts(7)
+        old_ids = {a.asset.asset_id for a in runtime.channel.ad_media}
+    finally:
+        runtime.break_store.close()
+    folder = tmp_path / "commercials"
+    clip = folder / "third.mp4"
+    clip.write_bytes(b"third")
+    library.upsert_file(clip, folder, content_sha256=hashlib.sha256(b"third").hexdigest(),
+                        probe=MediaProbeResult(duration_seconds=10, container_format="mp4"))
+    runtime = ChannelRuntime.open(resolve_channel(definition, library), store, now=now)
+    try:
+        ads = [event.asset_id for event in runtime.events_between(now, end)
+               if event.event_type == "advertisement"]
+        assert {first, ads[0]} == old_ids
+        assert len(set(ads[:4])) == 3
+        assert all(a != b for a, b in zip(ads, ads[1:]))
+        assert runtime.break_store.play_counts(7) == {first: 1}
+    finally:
+        runtime.break_store.close()
+
+
 def test_clock_breaks_use_wall_time_and_resume_exactly(tmp_path):
     from dataclasses import replace
     library, _, raw = setup(tmp_path, "timed")

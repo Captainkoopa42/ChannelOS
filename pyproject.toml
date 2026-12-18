@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "channelos"
-version = "2.0.0b1"
+dynamic = ["version"]
 description = "A personal broadcasting system for user-owned media."
 readme = "README.md"
 license = "MPL-2.0"
@@ -38,6 +38,9 @@ package = [
 [project.scripts]
 channelos = "channelos.cli:main"
 channelos-couch = "channelos.couch:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "channelos.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

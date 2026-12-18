@@ -428,6 +428,7 @@ class ControllerInputHub:
         self._capture: Callable[[str], object] | None = None
         self._capture_mapper = GamepadIntentMapper()
         self._held_raw: set[str] = set()
+        self._last_snapshot: GamepadSnapshot | None = None
 
     @property
     def connected(self) -> bool:
@@ -450,9 +451,16 @@ class ControllerInputHub:
         While capturing, navigation uses the default layout so a half-finished
         remap can never strand the user inside the mapper.
         """
+        if self._capture is callback:
+            return
         self._capture = callback
+        self._mapper.reset()
         self._capture_mapper.reset()
-        self._held_raw = set()
+        snapshot = self._last_snapshot
+        self._held_raw = self._capture_mapper.raw_controls(snapshot) if snapshot is not None else set()
+        if snapshot is not None:
+            self._mapper.prime(snapshot)
+            self._capture_mapper.prime(snapshot)
 
     def reset(self) -> None:
         """Forget connection and held-input state without dispatching commands."""
@@ -462,6 +470,8 @@ class ControllerInputHub:
         self._controller_family = ""
         self._mapper.reset()
         self._capture_mapper.reset()
+        self._held_raw.clear()
+        self._last_snapshot = None
 
     def poll(self, *, now: float | None = None) -> tuple[ControlCommand, ...]:
         sampled_at = time.monotonic() if now is None else float(now)
@@ -472,14 +482,12 @@ class ControllerInputHub:
 
         if reading is None:
             if self.connected:
-                self._controller_id = ""
-                self._controller_name = ""
-                self._controller_family = ""
-                self._mapper.reset()
+                self.reset()
                 if self._connection_changed is not None:
                     self._connection_changed(False, "")
             return ()
 
+        self._last_snapshot = reading.snapshot
         if reading.controller_id != self._controller_id:
             self._controller_id = reading.controller_id
             self._controller_name = reading.name
@@ -654,7 +662,7 @@ class ThreadedBackend:
         import threading
         self._factory = factory
         self._start_delay = self.START_DELAY if start_delay is None else float(start_delay)
-        self._latest: ControllerReading | None = None
+        self._latest: tuple[float, ControllerReading | None] | None = None
         self._requested_at = time.monotonic()
         self._stopping = threading.Event()
         self.backend: ControllerBackend | None = None
@@ -677,24 +685,50 @@ class ThreadedBackend:
         backend = self.backend
         while backend is not None and not self._stopping.is_set():
             wanted = time.monotonic() - self._requested_at < 0.5
-            if wanted:
-                try:
-                    self._latest = backend.read_first()
-                except Exception:
-                    self._latest = None
-            interval = self.ACTIVE_INTERVAL if wanted and self._latest is not None else self.IDLE_INTERVAL
+            try:
+                reading = backend.read_first()
+            except Exception:
+                reading = None
+            self._latest = (time.monotonic(), reading)
+            interval = self.ACTIVE_INTERVAL if wanted and reading is not None else self.IDLE_INTERVAL
             self._stopping.wait(interval)
 
     def read_first(self) -> ControllerReading | None:
-        self._requested_at = time.monotonic()
-        return self._latest
+        now = time.monotonic()
+        self._requested_at = now
+        sample = self._latest
+        # A blocked driver must not monopolize input with an old held state.
+        if sample is None or now - sample[0] > self.IDLE_INTERVAL * 3:
+            return None
+        return sample[1]
 
     def stop(self) -> None:
         self._stopping.set()
 
 
-def _sdl_then_xinput() -> ControllerBackend | None:
-    return SDLBackend.try_create() or XInputBackend.try_create()
+class WindowsControllerFallback:
+    """Keep non-Xbox SDL devices, while preferring live XInput for Xbox pads."""
+
+    def __init__(self, sdl: ControllerBackend, xinput: ControllerBackend) -> None:
+        self._sdl = sdl
+        self._xinput = xinput
+
+    def read_first(self) -> ControllerReading | None:
+        try:
+            sdl = self._sdl.read_first()
+        except OSError:
+            sdl = None
+        if sdl is not None and sdl.family != "xbox":
+            return sdl
+        try:
+            return self._xinput.read_first() or sdl
+        except OSError:
+            return sdl
+
+    def stop(self) -> None:
+        stop = getattr(self._sdl, "stop", None)
+        if callable(stop):
+            stop()
 
 
 def create_controller_backend() -> ControllerBackend | None:
@@ -707,6 +741,8 @@ def create_controller_backend() -> ControllerBackend | None:
     disabled = os.environ.get("CHANNELOS_DISABLE_CONTROLLER", "").strip().lower()
     if disabled in {"1", "true", "yes", "on"}:
         return None
+    xinput = XInputBackend.try_create()
     if os.environ.get("CHANNELOS_CONTROLLER_BACKEND", "").strip().lower() != "xinput" and SDLBackend.available():
-        return ThreadedBackend(_sdl_then_xinput)
-    return XInputBackend.try_create()
+        sdl = ThreadedBackend(SDLBackend.try_create)
+        return WindowsControllerFallback(sdl, xinput) if xinput is not None else sdl
+    return xinput

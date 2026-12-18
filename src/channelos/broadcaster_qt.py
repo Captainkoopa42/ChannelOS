@@ -380,6 +380,19 @@ class BroadcasterCouchController(CouchController):
         return self.preflightMediaSource(folder)
 
     @Slot(result="QVariantMap")
+    def chooseRadioVisual(self) -> dict[str, object]:
+        path, _ = QFileDialog.getOpenFileName(
+            None, "Choose a silent radio visual", str(Path.home()),
+            "Radio visuals (*.mp4 *.png *.jpg *.jpeg *.bmp)",
+        )
+        return {"ok": bool(path), "path": path}
+
+    @Slot(result="QVariantMap")
+    def chooseRadioSlides(self) -> dict[str, object]:
+        path = QFileDialog.getExistingDirectory(None, "Choose a slideshow folder", str(Path.home()))
+        return {"ok": bool(path), "path": path}
+
+    @Slot(result="QVariantMap")
     def chooseMediaFolderPath(self):
         folder = QFileDialog.getExistingDirectory(None, "Choose a ChannelOS media folder", str(Path.home()), QFileDialog.Option.ShowDirsOnly)
         return {"ok":bool(folder),"cancelled":not bool(folder),"path":folder}
@@ -523,9 +536,15 @@ class BroadcasterCouchController(CouchController):
             message=message,
         )
 
+    def _publish_library_after_index_write(self) -> None:
+        # Filesystem metadata can miss a known database mutation. Scan
+        # completion is authoritative even when the cheap revision matches.
+        self._library_revision = None
+        self.refreshLibrary()
+
     @Slot(object)
     def _on_library_scan_completed(self, summary: ScanSummary) -> None:
-        self.refreshLibrary()
+        self._publish_library_after_index_write()
         self._set_library_scan(
             active=False,
             phase="ready",
@@ -540,7 +559,7 @@ class BroadcasterCouchController(CouchController):
 
     @Slot()
     def _on_library_scan_cancelled(self) -> None:
-        self.refreshLibrary()
+        self._publish_library_after_index_write()
         self._set_library_scan(
             active=False,
             phase="cancelled",
@@ -550,7 +569,7 @@ class BroadcasterCouchController(CouchController):
 
     @Slot(str)
     def _on_library_scan_failed(self, message: str) -> None:
-        self.refreshLibrary()
+        self._publish_library_after_index_write()
         self._set_library_scan(
             active=False,
             phase="error",
@@ -608,7 +627,7 @@ class BroadcasterCouchController(CouchController):
 
         try:
             result = self._broadcaster.remove_library_source(source_path)
-            self.refreshLibrary()
+            self._publish_library_after_index_write()
             self.refreshBroadcaster()
             return {
                 "ok": True,
@@ -1408,7 +1427,7 @@ class BroadcasterKeyFilter(CouchKeyFilter):
 
     def eventFilter(self, watched, event) -> bool:
         notice = getattr(self._window, '_channelos_portable_notice', None)
-        if notice is not None and notice.isVisible() and event.type() == QEvent.Type.KeyPress:
+        if event.type() == QEvent.Type.KeyPress and notice is not None and notice.isVisible():
             command = self.command_for_key(event.key())
             if command is not None:
                 return self.dispatch_command(command)

@@ -767,6 +767,9 @@ class CouchController(QObject):
 
         if (
             not self._surface_ready
+            # Keep the intentional empty/offline Home card intact. The surface
+            # is ready for a manual tune, but there is no live feed to start.
+            or self._home_television.get("mode") == "static"
             or self._on_demand.active
             or bool(self._playback.get("active"))
         ):
@@ -1025,6 +1028,7 @@ class CouchController(QObject):
         if not self._surface_ready:
             return {"ok": False, "message": self._surface_error}
         try:
+            self._finish_detached_title()
             decision = self._actions.activate_program(
                 schedule_id,
                 int(channel_number),
@@ -1047,6 +1051,7 @@ class CouchController(QObject):
             }
 
         try:
+            self._finish_detached_title()
             self._actions.suspend_decoder()
             media = self._library_media[selected]
             watch = self._runtime_store.load_on_demand_watch(
@@ -1121,6 +1126,12 @@ class CouchController(QObject):
         except (PlaybackError, ValueError) as exc:
             return self._action_error(exc)
 
+    def _finish_detached_title(self) -> None:
+        # The selected screen no longer identifies the active decoder:
+        # browsing can continue while a Library title plays on another display.
+        if self._on_demand.active:
+            self.stopOnDemand()
+
     @Slot(result="QVariantMap")
     def stopOnDemand(self) -> dict[str, object]:
         if self._on_demand.active:
@@ -1164,6 +1175,7 @@ class CouchController(QObject):
     @Slot(int, result="QVariantMap")
     def changeChannel(self, direction: int) -> dict[str, object]:
         try:
+            self._finish_detached_title()
             if int(direction) > 0:
                 decision = self._actions.channel_up()
             elif int(direction) < 0:
@@ -1181,6 +1193,7 @@ class CouchController(QObject):
         if not self._surface_ready:
             return {"ok": False, "message": self._surface_error}
         try:
+            self._finish_detached_title()
             return self._publish(
                 self._actions.tune(int(channel_number))
             )
@@ -1190,6 +1203,7 @@ class CouchController(QObject):
     @Slot(result="QVariantMap")
     def previousChannel(self) -> dict[str, object]:
         try:
+            self._finish_detached_title()
             return self._publish(self._actions.previous_channel())
         except (ChannelRuntimeError, PlaybackError, ValueError) as exc:
             return self._action_error(exc)
@@ -1199,6 +1213,7 @@ class CouchController(QObject):
         if not self._surface_ready:
             return {"ok": False, "message": self._surface_error}
         try:
+            self._finish_detached_title()
             return self._publish(
                 self._actions.continue_watching(default_channel=1)
             )
@@ -1706,6 +1721,8 @@ class CouchController(QObject):
 
     def _apply_profile(self) -> None:
         """Install the active profile: lineup, volume limit, then views."""
+        if self._on_demand.active and not self.profile_allows_screen("ondemand"):
+            self.stopOnDemand()
         self._actions.set_channel_filter(self._profile_channel_filter())
         self._service = self._actions.service
         limit = self._profiles.current.volume_limit
@@ -2738,9 +2755,13 @@ class CouchKeyFilter(QObject):
         if message:
             self._notify({"message": message})
 
-    def _open_guide(self) -> bool:
-        if str(self._window.property("screen")) == "ondemand":
+    def _leave_embedded_title(self) -> None:
+        if (str(self._window.property("screen")) == "ondemand"
+                and not self._window.property("playerDetached")):
             self._controller.stopOnDemand()
+
+    def _open_guide(self) -> bool:
+        self._leave_embedded_title()
         self._window.setProperty("infoVisible", False)
         reset = getattr(self._controller, "reset_guide_window", None)
         if reset is not None:
@@ -2752,8 +2773,7 @@ class CouchKeyFilter(QObject):
         return True
 
     def _open_library(self) -> bool:
-        if str(self._window.property("screen")) == "ondemand":
-            self._controller.stopOnDemand()
+        self._leave_embedded_title()
         self._window.setProperty("infoVisible", False)
         self._window.setProperty("screen", "library")
         self._select_library(
@@ -2762,8 +2782,7 @@ class CouchKeyFilter(QObject):
         return True
 
     def _open_settings(self) -> bool:
-        if str(self._window.property("screen")) == "ondemand":
-            self._controller.stopOnDemand()
+        self._leave_embedded_title()
         self._window.setProperty("infoVisible", False)
         refresh = self._controller.refreshAudioOutputDevices()
         if not bool(refresh.get("ok")):
@@ -2843,8 +2862,7 @@ class CouchKeyFilter(QObject):
             self.dispatch_command(ControlCommand(ControlIntent.CHANNELS))
 
     def _go_home(self) -> bool:
-        if str(self._window.property("screen")) == "ondemand":
-            self._controller.stopOnDemand()
+        self._leave_embedded_title()
         self._window.setProperty("infoVisible", False)
         self._window.setProperty("screen", "home")
         QApplication.processEvents()

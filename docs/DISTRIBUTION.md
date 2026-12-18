@@ -173,6 +173,14 @@ override, so it does not change the user's system policy. The underlying
 or auditing fails. The `windows-package` GitHub Actions workflow performs the
 same build on Windows and uploads the audited ZIP for testing.
 
-The portable build is a packaging preview. First-run setup, installer creation,
-upgrade, and uninstall remain separate gates. Until first-run setup exists, the
-packaged launcher reports a clear diagnostic when no indexed channel exists.
+The portable preview includes a first-run wizard. Validate clean installation,
+device playback and setup migration on the packaged build before publication.
+
+## Rebuilding a public preview
+
+Use a clean Git checkout on Windows x64 with Python 3.12, then run
+`tools/windows/build-package.cmd`. If starting with the included source ZIP,
+extract and commit that snapshot in a fresh local Git repository first. The
+new commit will identify your rebuild. The original revision is recorded in
+the source ZIP comment and the distributed package inventory. Run the
+packaged hands-on checklist before sharing a new binary.

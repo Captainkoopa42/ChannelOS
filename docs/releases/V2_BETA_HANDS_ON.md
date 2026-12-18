@@ -1,6 +1,6 @@
-# V2 Beta: 30-minute hands-on check
+# V2 Beta: hands-on check
 
-The automated suite (about 740 tests on Python 3.11, 3.12 and 3.13) covers
+The automated source tests cover
 the scheduling, Guide, ads, Planner and storage logic. It cannot touch a real
 decoder, display, controller, speaker or USB drive. This list covers only
 those, plus the V2 features most likely to strand a real viewer.
@@ -23,7 +23,7 @@ Mark each line ✅, ❌ (with what happened) or ➖ (skipped).
 | 1.1 | Unzip to a fresh folder on a PC with no Python, Qt or VLC installed. Run `ChannelOS.exe`. | Boot screen within a few seconds, then first-run setup. No missing-DLL errors. |
 | 1.2 | Add a media folder, make one Sequential channel. | Channel airs right away with picture and sound. |
 | 1.3 | Close and reopen. | Same channel, moved on in time. Boot sound plays and any button skips the boot screen. |
-| 1.4 | Open a copy of your Beta 1 setup with this build. | Channels, positions and schedules intact; the upgrade notice appears once. |
+| 1.4 | Open a copy of your Beta 1 setup with this build. | Channels, positions and schedules intact; check for any migration warnings. |
 
 ## 2. Watching TV (5 min)
 
@@ -66,6 +66,14 @@ Mark each line ✅, ❌ (with what happened) or ➖ (skipped).
 | 5.3 | Library → Add to Channel on one file. | Added without changing that channel's other settings. |
 | 5.4 | Copy the whole setup to a USB drive. Open it on another PC or another drive letter. | Channels, schedules, profiles, themes and media paths all work. |
 | 5.5 | Close ChannelOS. Open `settings.json` in Notepad, Save As with encoding "UTF-16 LE", reopen ChannelOS. | Opens normally with default settings instead of crashing. |
+
+## 6. Beta 2 regression checks
+
+- Cancel the first scan after at least one file has been indexed. Relaunch, choose the same folder and verify that the first channel is created once.
+- Mix a broken video with a playable clip. Expect a skipped-file count and a working channel. Try a broken file by itself and verify you can retry.
+- Save a channel during playback. Change channels and verify that the saved channel survives a restart.
+- Use a physical controller in Settings. Start a new binding, cancel it, leave Button Mapper, disconnect the controller and reconnect it.
+- Try an MP3 station with an image folder. Let the slideshow advance and pause it. Tune back to TV and verify the picture and sound.
 
 ## If something fails
 

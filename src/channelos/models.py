@@ -59,6 +59,8 @@ class ProgrammingDefinition:
 @dataclass(frozen=True, slots=True)
 class PresentationDefinition:
     number_width: int = 1
+    radio_visual_path: Path | None = None
+    radio_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -563,13 +565,25 @@ class ChannelDefinition:
         raw_presentation = raw.get("presentation", {})
         if not isinstance(raw_presentation, dict):
             raise ChannelValidationError("presentation must be a mapping")
-        if set(raw_presentation) - {"number_width"}:
-            names = ", ".join(sorted(set(raw_presentation) - {"number_width"}))
+        if set(raw_presentation) - {"number_width", "radio_visual_path", "radio_enabled"}:
+            names = ", ".join(sorted(set(raw_presentation) - {"number_width", "radio_visual_path", "radio_enabled"}))
             raise ChannelValidationError(f"unknown presentation field(s): {names}")
 
         number_width = raw_presentation.get("number_width", 1)
         if not isinstance(number_width, int) or isinstance(number_width, bool) or not 1 <= number_width <= 4:
             raise ChannelValidationError("presentation.number_width must be an integer from 1 through 4")
+
+        radio_enabled = raw_presentation.get("radio_enabled", False)
+        if not isinstance(radio_enabled, bool):
+            raise ChannelValidationError("presentation.radio_enabled must be boolean")
+        raw_radio_visual = raw_presentation.get("radio_visual_path")
+        radio_visual_path = None
+        if raw_radio_visual is not None:
+            if not isinstance(raw_radio_visual, str) or not raw_radio_visual.strip():
+                raise ChannelValidationError("presentation.radio_visual_path must be a local file or folder path")
+            radio_visual_path = Path(raw_radio_visual.strip())
+            if not radio_visual_path.is_absolute():
+                raise ChannelValidationError("presentation.radio_visual_path must be an absolute local file or folder path")
 
         return cls(
             schema_version=version,
@@ -585,7 +599,9 @@ class ChannelDefinition:
                 calendar=tuple(calendar),
                 planner=planner,
             ),
-            presentation=PresentationDefinition(number_width=number_width),
+            presentation=PresentationDefinition(
+                number_width=number_width, radio_visual_path=radio_visual_path, radio_enabled=radio_enabled,
+            ),
             advertising=AdvertisingDefinition(
                 enabled=ad_enabled,
                 sources=tuple(ad_sources),

@@ -189,6 +189,58 @@ def test_async_mutation_handoff_retains_unaffected_playback(tmp_path):
     controller.stop()
 
 
+def test_async_create_and_recovery_stay_on_the_gui_sqlite_thread(tmp_path, monkeypatch):
+    import sqlite3
+    import threading
+    from channelos.channel_jobs import ChannelMutationWorker
+
+    app, controller, root = controller_fixture(tmp_path, managed_controller_type())
+    gui_thread = threading.get_ident()
+    seen_worker, seen_gui, results = [], [], []
+    session_check = controller._checkpoint_playback_history
+    reload_lineup = controller._reload_lineup
+    station = controller._actions.runtime.channels[7]
+    owned_connection = sqlite3.connect(controller._runtime_store.database_path)
+    assert owned_connection.execute('SELECT 1').fetchone()[0] == 1
+
+    def validating(worker, phase):
+        seen_worker.append(threading.get_ident())
+        return original_checkpoint(worker, phase)
+
+    def gui_checkpoint():
+        seen_gui.append(('checkpoint', threading.get_ident()))
+        owned_connection.execute('SELECT 1')
+        return session_check()
+
+    def gui_lineup(**kwargs):
+        seen_gui.append(('apply', threading.get_ident()))
+        owned_connection.execute('SELECT 1')
+        if 10 in (kwargs.get('prepared') or {}):
+            raise RuntimeError('Fixture rejected publication')
+        return reload_lineup(**kwargs)
+
+    original_checkpoint = ChannelMutationWorker._checkpoint
+    monkeypatch.setattr(ChannelMutationWorker, '_checkpoint', validating)
+    monkeypatch.setattr(controller, '_checkpoint_playback_history', gui_checkpoint)
+    monkeypatch.setattr(controller, '_reload_lineup', gui_lineup)
+    controller.channelMutationCompleted.connect(results.append)
+    try:
+        for number in (9, 10):
+            assert controller.startChannelMutation('create', number, editor(number, root))['pending']
+            finish_job(app, controller)
+        assert results[0]['ok'], results[0]
+        assert not results[1]['ok']
+        assert 'Fixture rejected publication' in results[1]['message']
+        assert 'Recovery:' not in results[1]['message']
+        assert not (controller._broadcaster.managed_directory / 'channel-0010.yaml').exists()
+        assert seen_worker and set(seen_worker).isdisjoint({gui_thread})
+        assert seen_gui and {identity for _, identity in seen_gui} == {gui_thread}
+        assert controller._actions.runtime.channels[7] is station
+    finally:
+        controller.stop()
+        owned_connection.close()
+
+
 def test_cancelled_preparation_keeps_ui_running_and_writes_no_channel(tmp_path, monkeypatch):
     import threading
     import time
@@ -260,7 +312,7 @@ def test_guide_is_lazy_and_discards_replaced_runtime_rows(tmp_path, monkeypatch)
     controller.stop()
 
 
-def test_startup_prepares_saved_station_before_library_and_hands_off_sql(tmp_path):
+def test_startup_prepares_saved_station_before_library_and_hands_off_sql(tmp_path, monkeypatch):
     import threading
     from channelos.startup_qt import DataWorker
     from channelos.runtime_jobs import adopt_runtime
@@ -276,6 +328,10 @@ def test_startup_prepares_saved_station_before_library_and_hands_off_sql(tmp_pat
     for runtime in runtimes:
         if runtime.break_store:
             runtime.break_store.close()
+    from channelos import media_resilience
+    def unexpected_file_check(_path):
+        raise AssertionError("Startup opened an indexed media file")
+    monkeypatch.setattr(media_resilience, "_path_is_usable", unexpected_file_check)
     worker = DataWorker(library, service, store.database_path, tmp_path / 'artwork', threading.Event())
     events, errors = [], []
     worker.first.connect(lambda value: events.append(('first', value)))
@@ -388,3 +444,16 @@ def test_partial_studio_clear_keeps_fixed_starts_and_invalidates_only_future_res
     assert json.loads(result['future']['adPlanJson']) is None
     item.deleteLater()
     app.processEvents()
+
+
+def test_reading_saved_local_index_does_not_resolve_each_file(tmp_path, monkeypatch):
+    from channelos import library as library_module
+
+    library, _ = make_library(tmp_path)
+    expected = library.list_cached_media()
+    assert expected
+    def unexpected_resolve(_):
+        raise AssertionError("Saved index re-resolved an unchanged path")
+    monkeypatch.setattr(library_module, "normalize_path", unexpected_resolve)
+    assert library.list_cached_media() == expected
+    assert library.list_online_media() == [row for row in expected if row.location.online]

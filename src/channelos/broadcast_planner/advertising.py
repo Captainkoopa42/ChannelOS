@@ -4,7 +4,7 @@ from datetime import timedelta
 import hashlib
 import math
 
-from ..ad_break_engine import BreakPlan, BreakOpportunity, ProgramOccurrence
+from ..ad_break_engine import AdRotation, BreakPlan, BreakOpportunity, BreakOpportunityScheduler, ProgramOccurrence
 from ..ad_scheduling import eligible_media, program_opportunities, select_segments, configured_policies, calendar_gap_policy
 from ..simple_ads import SimpleRotation, plan_program
 
@@ -21,17 +21,27 @@ class AdPlanner:
         usable = any(eligible_media(self.ads,policy) for _,policy in active) if settings.setup_mode=='advanced' else bool(self.rotation.media)
         needed = bool(active) if settings.setup_mode=='advanced' else settings.enabled
         self.invalid_reason = 'No eligible advertising clips have a finite duration and an online location.' if needed and not usable else None
-        self.counts = {}
+        self.counts = AdRotation()
 
     def snapshot(self):
         return {'cycle': self.rotation.cycle, 'remaining':list(self.rotation.remaining),
-                'previous':self.rotation.previous, 'counts':dict(self.counts),'revision':self.rotation.revision}
+                'previous':self.rotation.previous, 'counts':dict(self.counts),
+                'rotation_state':self.counts.snapshot(), 'revision':self.rotation.revision}
 
     def restore(self, raw):
-        if raw.get('revision',self.rotation.revision)!=self.rotation.revision:
-            return
-        self.rotation.cycle, self.rotation.remaining = raw['cycle'], list(raw['remaining'])
-        self.rotation.previous, self.counts = raw['previous'], dict(raw['counts'])
+        # Advanced scores follow the asset IDs through a pool rescan. Only
+        # simple rotation has a pending queue that needs reconciling.
+        if self.settings.setup_mode != 'advanced':
+            self.rotation.resume(raw['cycle'], raw['remaining'], raw['previous'],
+                                 raw.get('revision', self.rotation.revision))
+        self.counts = AdRotation.restore(raw.get('rotation_state', raw.get('counts', {})))
+
+    def reserve(self, segments):
+        """Advance advanced rotation once per spot, including protected calendar spots."""
+        if self.settings.setup_mode == 'advanced':
+            for part in segments:
+                if part.event_type == 'advertisement':
+                    self.counts.record(part.asset_id)
 
     def plan(self, asset_id, start, occurrence, limit, *, source_offset=0,content_seconds=None,include_after=True):
         if self.invalid_reason:
@@ -50,7 +60,13 @@ class AdPlanner:
         if include_after and gap and gap[1]=='calendar_boundary':
             identity,trigger,policy=gap
             key=hashlib.sha256(f'{occurrence}:{self.revision}:{identity}:calendar-gap'.encode()).hexdigest()
-            opportunities.append((BreakOpportunity(key,occurrence,self.channel,trigger,parent.ends_at,policy.break_duration_seconds,policy.priority),policy))
+            # The shared gap policy already chose this placement over any
+            # between-program or fixed slot at the same end. Check it against
+            # overlapping mid-program breaks before reserving any ads.
+            choices = {o.opportunity_id:(o,p) for o,p in opportunities if o.trigger in {'breakpoint','interval'}}
+            choices[key] = (BreakOpportunity(key,occurrence,self.channel,trigger,parent.ends_at,policy.break_duration_seconds,policy.priority),policy)
+            winners = BreakOpportunityScheduler.arbitrate(tuple(o for o,_ in choices.values()))
+            opportunities = [choices[o.opportunity_id] for o in winners]
         for opportunity, policy in sorted(opportunities,key=lambda pair:(pair[0].scheduled_at,pair[0].opportunity_id)):
             if opportunity.scheduled_at<start:
                 continue
@@ -71,9 +87,7 @@ class AdPlanner:
                 trigger=opportunity.trigger, policy_revision=self.revision,
                 transition_behavior=policy.transition_behavior, transition_seconds=policy.transition_seconds))
             shift += duration
-            for part in segments:
-                if part.event_type == 'advertisement':
-                    self.counts[part.asset_id] = self.counts.get(part.asset_id,0)+1
+            self.reserve(segments)
         return tuple(plans), end+timedelta(seconds=shift)
 
     def plan_partial(self, asset_id, start, occurrence, limit, source_offset):

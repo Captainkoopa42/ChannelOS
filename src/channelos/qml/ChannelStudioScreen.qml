@@ -116,6 +116,7 @@ Item {
 
     property var hostWindow: null
     property string activeBin: "media"
+    property bool showRadioVisual: false
     property var draftData: ({ media: [], sources: [], calendarBlocks: [] })
     property var mediaLibrary: draftData.media || []
     property var mediaByAssetId: ({})
@@ -287,6 +288,8 @@ Item {
             preserveEpisodeOrder: false,
             avoidRepeatDays: repeatDays.value,
             numberWidth: 3,
+            radioEnabled: studioRadioVisual.radioEnabled,
+            radioVisualPath: studioRadioVisual.radioEnabled ? studioRadioVisual.selectedPath : "",
             sources: sources,
             calendarBlocks: blocks
         }, adSettings.editorObject())
@@ -518,6 +521,9 @@ Item {
         channelNumberField.text = String(draftData.channel || 1)
         channelNameField.text = String(draftData.name || "")
         descriptionField.text = String(draftData.description || "")
+        studioRadioVisual.radioEnabled = Boolean(draftData.radioEnabled)
+        studioRadioVisual.selectedPath = String(draftData.radioVisualPath || "")
+        showRadioVisual = false
         fillerModeBox.currentIndex = String(draftData.fillerMode) === "shuffle"
                 ? 1 : 0
         repeatDays.value = Number(draftData.avoidRepeatDays || 0)
@@ -1470,6 +1476,8 @@ Item {
     }
 
     function applyDraft() {
+        if (pendingChannelSave)
+            return
         if (autoFillBusy) {
             feedbackMessage = "Wait for Auto Fill to finish, or cancel it, before applying."
             feedbackIsError = true
@@ -1667,7 +1675,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: 146
+            height: 146 + (studioRoot.showRadioVisual ? studioRadioVisual.implicitHeight + 10 : 0)
             color: Theme.c("#071322")
             border.color: studioRoot.line
 
@@ -1676,7 +1684,7 @@ Item {
                 anchors.leftMargin: 24
                 anchors.rightMargin: 24
                 anchors.topMargin: 14
-                anchors.bottomMargin: 12
+                anchors.bottomMargin: 12 + (studioRoot.showRadioVisual ? studioRadioVisual.implicitHeight + 10 : 0)
                 spacing: 10
 
                 RowLayout {
@@ -1731,6 +1739,12 @@ Item {
                     }
 
                     StudioButton {
+                        text: "Radio Station"
+                        checked: studioRoot.showRadioVisual
+                        onClicked: studioRoot.showRadioVisual = !studioRoot.showRadioVisual
+                    }
+
+                    StudioButton {
                         text: "Apply to Channel"
                         highlighted: true
                         enabled: !studioRoot.autoFillBusy
@@ -1782,6 +1796,29 @@ Item {
                         editable: true
                         onValueModified: studioRoot.dirty = true
                     }
+                }
+
+
+            }
+
+            RadioVisualEditor {
+                id: studioRadioVisual
+                visible: studioRoot.showRadioVisual
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 24
+                anchors.rightMargin: 24
+                anchors.bottomMargin: 12
+                channelApi: channelOS
+                labelColor: studioRoot.textSecondary
+                onRadioEnabledChanged: {
+                    if (!studioRoot.loading)
+                        studioRoot.dirty = true
+                }
+                onSelectedPathChanged: {
+                    if (!studioRoot.loading)
+                        studioRoot.dirty = true
                 }
             }
         }

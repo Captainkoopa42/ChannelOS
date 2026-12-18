@@ -38,8 +38,9 @@ Item {
     ]
     readonly property var allRows: [
         { tab: "general", key: "displayMode", title: "Display Mode", detail: "Switch ChannelOS between fullscreen television and a normal desktop window." },
+        { tab: "general", key: "videoWindow", title: "Video Window", detail: "Ctrl+D moves playback between the main app and a separate player. Drag the player's title bar to a monitor, then press F11." },
         { tab: "general", key: "performanceProfile", title: "Performance Profile", detail: "Standard preserves full artwork behavior. Lightweight reduces optional background work." },
-        { tab: "general", key: "reducedMotion", title: "Reduced Motion", detail: "Remove shelf and artwork fades for a calmer, lighter interface." },
+        { tab: "general", key: "reducedMotion", title: "Reduced Motion", detail: "Keep the startup TV and static still and remove shelf and artwork fades." },
         { tab: "controller", key: "controllerEnabled", title: "Controller Input", detail: "Accept controller commands only while ChannelOS has focus. Turn this off to disable controller polling entirely." },
         { tab: "general", key: "skipBack", title: "Skip Back", detail: "How far Left/Rewind jumps during Live TV and On Demand." },
         { tab: "general", key: "skipForward", title: "Skip Forward", detail: "How far Right/Fast Forward jumps during Live TV and On Demand." },
@@ -68,7 +69,7 @@ Item {
         { tab: "extras", key: "bootSound", title: "Boot Sound", detail: "What plays while ChannelOS starts: \u201cPoppie\u201d (intro, then lead-in and chorus on repeat), your own sound, or nothing." },
         { tab: "extras", key: "bootSoundFile", action: "Choose Sound…", title: "My Boot Sound", detail: "Pick an MP3, OGG, WAV or FLAC to play at startup instead. It repeats while loading and is copied into your setup." },
         { tab: "extras", key: "bootSoundVolume", title: "Boot Sound Volume", detail: "How loud the boot sound plays, as a share of your main volume." },
-        { tab: "extras", key: "loadingStyle", title: "Loading Style", detail: "Classic, a fill bar along the bottom, or the dancing ChannelOS TV. Reduced Motion uses the fill bar." },
+        { tab: "extras", key: "loadingStyle", title: "Loading Style", detail: "Choose Classic, Fill Bar or Dancing TV. Reduced Motion keeps the TV and static still." },
         { tab: "extras", key: "bootPreview", action: "Preview", title: "Preview Startup", detail: "Watch the loading style without restarting." },
         { tab: "extras", key: "portable", action: "Copy / Open Setup", title: "Portable Setup & Backup", detail: "Copy channels, the media index, ad configuration and history to a drive as a backup or to take with you, or open a setup you copied earlier." },
         { tab: "controller", key: "controllerLayout", title: "Controller Layout", detail: "Which controller the Button Mapper draws. Automatic matches the one plugged in." },
@@ -139,6 +140,7 @@ Item {
     function applyDisplayMode() {
         if (hostWindow === null)
             return
+        lastDisplayMode = displayMode
         if (displayMode === "windowed")
             hostWindow.showNormal()
         else
@@ -150,6 +152,7 @@ Item {
             return
         if (!startupModeApplied) {
             startupModeApplied = true
+            lastDisplayMode = displayMode
             // A launcher-level --windowed request is an explicit developer
             // override. Preserve it for this run even when the saved preference
             // still says fullscreen.
@@ -173,6 +176,7 @@ Item {
         switch (key) {
         case "performanceProfile": return profileLabel()
         case "displayMode": return displayModeLabel()
+        case "videoWindow": return hostWindow && hostWindow.playerDetached ? "Separate" : "Embedded"
         case "audioOutput": return String(preferences.audioOutputDeviceName || "System Default")
         case "volume": return (preferences.volumePercent || 0) + "%"
         case "muted": return onOff(preferences.muted)
@@ -222,6 +226,11 @@ Item {
             return
         if (row.key === "displayMode") {
             changeDisplayMode(direction)
+            return
+        }
+        if (row.key === "videoWindow") {
+            if (hostWindow && typeof hostWindow.togglePlayer === "function")
+                hostWindow.togglePlayer()
             return
         }
         if (row.key === "activeProfile") {
@@ -280,8 +289,9 @@ Item {
         showResult(result)
     }
 
-    function handleControllerIntent(intent) {
-        intent = String(intent)
+    readonly property bool controllerMapperOpen: controllerMapper.visible
+
+    function handleControllerIntent(intent: string) {
         if (bootPreview.visible) {
             bootPreview.close()
             return
@@ -684,18 +694,20 @@ Item {
         target: channelOS
         ignoreUnknownSignals: true
         function onArtworkCacheCleared(result) { settingsRoot.showResult(result) }
-        function onSettingsChanged() {
-            if (settingsRoot.startupModeApplied)
+        function onDisplayModeChanged() {
+            if (settingsRoot.startupModeApplied && settingsRoot.displayMode !== settingsRoot.lastDisplayMode)
                 Qt.callLater(settingsRoot.applyDisplayMode)
         }
     }
 
     Shortcut {
         sequence: "F11"
+        enabled: !hostWindow || typeof hostWindow.toggleFullscreen !== "function"
         context: Qt.ApplicationShortcut
         onActivated: settingsRoot.changeDisplayMode(1)
     }
 
+    property string lastDisplayMode: ""
     Component.onCompleted: Qt.callLater(applyStartupDisplayMode)
     // However Settings was opened (remote, click, menu), list the speakers
     // and headphones that are available right now.
@@ -715,7 +727,7 @@ Item {
             anchors.left: parent.left
             anchors.leftMargin: 30
             anchors.verticalCenter: parent.verticalCenter
-            text: "ARROWS  Navigate / Change     ENTER  Select     PG UP / PG DN  or  LB / RB  Tabs     F11  Display Mode     ESC  Home"
+            text: "ARROWS  Change     ENTER  Select     PG UP / PG DN  Tabs     Ctrl+D  Video Window     F11  Fullscreen     ESC  Home"
             color: Theme.c("#9fb0c2")
             font.pixelSize: 13
         }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from abc import ABC, abstractmethod
@@ -236,6 +237,9 @@ class PlaybackBackend(ABC):
     @abstractmethod
     def set_rate(self, rate: float) -> None: ...
 
+    def set_radio_visual(self, path: Path | None) -> None:
+        """Select an optional silent visual for audio-only station playback."""
+
     def has_ended(self) -> bool:
         """Return whether the current media reached its natural end."""
 
@@ -314,21 +318,44 @@ class LibVLCBackend(PlaybackBackend):
                 f"libVLC could not be initialized{location}."
             ) from exc
 
+    @staticmethod
+    def _attach_player(player, surface: NativeVideoSurface) -> None:
+        handle = int(surface.window_id)
+        if surface.platform == "windows":
+            player.set_hwnd(handle)
+        elif surface.platform == "x11":
+            player.set_xwindow(handle)
+        elif surface.platform == "macos":
+            player.set_nsobject(handle)
+        else:
+            raise PlaybackUnavailableError(
+                f"libVLC does not support native video platform {surface.platform!r}"
+            )
+
+    def set_radio_visual(self, path: Path | None) -> None:
+        radio = getattr(self, "_radio_visual", None)
+        if path is not None and radio is None:
+            from .radio import RadioVisualPlayer
+            radio = self._radio_visual = RadioVisualPlayer(
+                self._instance, self._vlc.State, self._attach_player,
+            )
+            surface = getattr(self, "_video_surface", None)
+            if surface is not None:
+                radio.attach(surface)
+        if radio is not None:
+            radio.select(path)
+
     def attach_video_surface(self, surface: NativeVideoSurface) -> None:
         """Point libVLC at a ChannelOS-owned native child window."""
 
-        handle = int(surface.window_id)
         try:
-            if surface.platform == "windows":
-                self._player.set_hwnd(handle)
-            elif surface.platform == "x11":
-                self._player.set_xwindow(handle)
-            elif surface.platform == "macos":
-                self._player.set_nsobject(handle)
-            else:  # guarded by NativeVideoSurface, retained for defensive callers
-                raise PlaybackUnavailableError(
-                    f"libVLC does not support native video platform {surface.platform!r}"
-                )
+            self._attach_player(self._player, surface)
+            self._video_surface = surface
+            radio = getattr(self, "_radio_visual", None)
+            if radio is not None:
+                radio.attach(surface)
+                if self._player.is_playing():
+                    radio.play()
             self._fit_source_aspect_to_surface()
         except (AttributeError, TypeError, ValueError) as exc:
             raise PlaybackUnavailableError(
@@ -439,9 +466,20 @@ class LibVLCBackend(PlaybackBackend):
                 f"Media file cannot be read: {media_path} ({exc})"
             ) from exc
         media = self._instance.media_new_path(str(media_path))
-        for option in self._media_options():
-            media.add_option(option)
-        self._player.set_media(media)
+        if media is None:
+            raise PlaybackError(f"libVLC could not open {media_path.name}")
+        try:
+            if media_path.suffix.casefold() == ".mp3":
+                # Do not let album art compete with the station picture.
+                media.add_option(":no-video")
+            else:
+                self.set_radio_visual(None)
+            for option in self._media_options():
+                media.add_option(option)
+            self._player.set_media(media)
+        finally:
+            # The player holds its own reference after set_media.
+            media.release()
         self._loaded_path = media_path
 
     def play(self) -> None:
@@ -453,14 +491,23 @@ class LibVLCBackend(PlaybackBackend):
         # Reapply after play() as libVLC can create a fresh video output when a
         # programme changes or playback resumes after natural end-of-file.
         self._fit_source_aspect_to_surface()
+        radio = getattr(self, "_radio_visual", None)
+        if radio is not None:
+            radio.play()
 
     def pause(self) -> None:
+        radio = getattr(self, "_radio_visual", None)
+        if radio is not None:
+            radio.pause()
         if hasattr(self._player, "set_pause"):
             self._player.set_pause(1)
         else:
             self._player.pause()
 
     def stop(self) -> None:
+        radio = getattr(self, "_radio_visual", None)
+        if radio is not None:
+            radio.stop()
         self._player.stop()
 
     def seek(self, seconds: float) -> None:
@@ -482,6 +529,9 @@ class LibVLCBackend(PlaybackBackend):
             return False
 
     def playback_error(self) -> str | None:
+        radio = getattr(self, "_radio_visual", None)
+        if radio is not None:
+            radio.poll()
         # Audio outputs are recreated asynchronously as streams change. Keep
         # user intent through silent clips and machines without an audio device.
         self._apply_audio_settings()
@@ -515,7 +565,14 @@ class LibVLCBackend(PlaybackBackend):
         self._user_volume = percent
         result = self._player.audio_set_volume(round(percent * self._transition_level))
         if isinstance(result, int) and result < 0:
-            raise PlaybackError(f"libVLC rejected volume {percent}")
+            # Switching from an On Demand decoder to live TV recreates the
+            # audio output asynchronously. playback_error() reapplies this
+            # saved level on the next poll and still reports decoder errors.
+            if not getattr(self, "_volume_pending", False):
+                logging.getLogger(__name__).debug("Audio output not ready, retrying volume on next poll")
+            self._volume_pending = True
+        else:
+            self._volume_pending = False
 
     def get_volume(self) -> int:
         if self._user_volume is not None:
@@ -558,7 +615,7 @@ class LibVLCBackend(PlaybackBackend):
     def _apply_audio_settings(self) -> None:
         self._apply_audio_device()
         if getattr(self, "_user_volume", None) is not None:
-            self._player.audio_set_volume(round(self._user_volume * self._transition_level))
+            self.set_volume(self._user_volume)
         if getattr(self, "_user_muted", None) is not None:
             self._player.audio_set_mute(self._user_muted)
 

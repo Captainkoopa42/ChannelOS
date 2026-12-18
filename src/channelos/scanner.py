@@ -14,6 +14,7 @@ SUPPORTED_MEDIA_EXTENSIONS = {
     ".m4v",
     ".mkv",
     ".mov",
+    ".mp3",
     ".mp4",
     ".mpeg",
     ".mpg",
@@ -67,10 +68,12 @@ class MediaScanner:
         probe: MediaProbe | None = None,
         *,
         fail_on_probe_error: bool = False,
+        skip_unreadable: bool = False,
     ) -> None:
         self.library = library
         self.probe = probe if probe is not None else FFprobeMediaProbe()
         self.fail_on_probe_error = fail_on_probe_error
+        self.skip_unreadable = skip_unreadable
 
     def _probe(
         self,
@@ -166,6 +169,7 @@ class MediaScanner:
 
         discovered = hashed = cache_hits = metadata_enriched = 0
         new_assets = known_assets = probe_errors = 0
+        skipped: set[Path] = set()
 
         try:
             with self.library.scan_session(source_path) as session:
@@ -192,6 +196,10 @@ class MediaScanner:
                             )
                             if probe_failed:
                                 probe_errors += 1
+                                if self.skip_unreadable:
+                                    skipped.add(path)
+                                    self._report(on_progress, current=index, total=total, path=path)
+                                    continue
                             if self._adds_technical_data(cached, probe_result):
                                 self._verify_unchanged(path, fingerprint)
                                 session.upsert_file(
@@ -231,6 +239,10 @@ class MediaScanner:
                     )
                     if probe_failed:
                         probe_errors += 1
+                        if self.skip_unreadable:
+                            skipped.add(path)
+                            self._report(on_progress, current=index, total=total, path=path)
+                            continue
 
                     self._verify_unchanged(path, fingerprint)
                     _, created = session.upsert_file(
@@ -252,7 +264,8 @@ class MediaScanner:
                     )
 
             self._raise_if_cancelled(should_cancel)
-            self.library.reconcile_source(source_path, media_files)
+            indexed_files = tuple(p for p in media_files if p not in skipped) if skipped else media_files
+            self.library.reconcile_source(source_path, indexed_files)
             self.library.complete_source_scan(
                 source_path,
                 discovered_count=total,

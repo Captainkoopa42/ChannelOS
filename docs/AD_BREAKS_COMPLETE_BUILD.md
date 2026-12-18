@@ -89,9 +89,12 @@ scheduled source start, including an explicitly configured content borrow.
 Strategies include Best Fit, Largest, Smallest, Sequential, Least Played and
 Complete Rotation. Best Fit uses exact subset fitting for up to fourteen assets
 and a bounded deterministic fallback for larger pools. Individual ads do not
-repeat within a selection. Complete Rotation orders eligible candidates by
-rotation count, with stable ties and duration constraints; ads that cannot fit
-a particular opportunity remain eligible for a later one.
+repeat within a selection. Least Played and Complete Rotation use a separate
+scheduling score. New ads get an early turn, then join the current round
+without having to catch up on past plays. Older reservations win ties.
+When another eligible ad fits, the first spot in a break differs from the
+last one in the previous break. Ads that cannot fit remain eligible later.
+These choices leave recorded airing and viewing totals unchanged.
 
 Rotation is channel-local and uses earlier committed reservations. It therefore
 does not depend on whether the Guide was opened first or another channel was

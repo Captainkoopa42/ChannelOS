@@ -136,6 +136,37 @@ class MediaLibrary:
         )
         self._initialize()
 
+    def has_completed_setup(self) -> bool:
+        """Check the setup decision using the database, never the media paths."""
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM library_meta WHERE key = 'setup_completed' AND value = '1'"
+            ).fetchone() is not None
+
+    def begin_setup(self) -> None:
+        """Distinguish an interrupted first scan from a pre-V2 library."""
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO library_meta(key, value) VALUES ('setup_completed', '0')"
+            )
+
+    def setup_interrupted(self) -> bool:
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM library_meta WHERE key = 'setup_completed' AND value = '0'"
+            ).fetchone() is not None
+
+    def mark_setup_completed(self) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO library_meta(key, value) VALUES ('setup_completed', '1')"
+            )
+
+    def has_indexed_media(self) -> bool:
+        """Includes offline locations; unplugging a drive does not reset setup."""
+        with self.connect() as connection:
+            return connection.execute("SELECT 1 FROM media_locations LIMIT 1").fetchone() is not None
+
     def storage_path(self, path: str | Path) -> tuple[str, str]:
         return self.portable.storage_path(path) if self.portable else normalize_path(path)
 
@@ -840,9 +871,14 @@ class MediaLibrary:
             duration_seconds=row["duration_seconds"],
             container_format=row["container_format"],
         )
+        path = self.physical_path(row["path"])
+        # Local keys were canonicalized when indexed. Re-resolving each path
+        # here turns an index-only reopen into filesystem I/O for every item.
+        # Portable references need their relocated physical key and validation.
+        path_key = normalize_path(path)[1] if self.portable else row["path_key"]
         location = MediaLocation(
-            path=self.physical_path(row["path"]),
-            path_key=normalize_path(self.physical_path(row["path"]))[1],
+            path=path,
+            path_key=path_key,
             asset_id=row["asset_id"],
             source_root=self.physical_path(row["source_root"]),
             online=bool(row["online"]),

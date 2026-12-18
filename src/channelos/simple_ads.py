@@ -46,17 +46,36 @@ class SimpleRotation:
                 SELECT p.plan_id FROM ad_break_plans p
                 JOIN ad_plan_metadata m ON p.plan_id = m.plan_id
                 WHERE p.channel_number = ? AND p.scheduled_at < ?
-                  AND json_extract(m.payload, '$.rotation_revision') = ?
+                  AND COALESCE(json_extract(m.payload, '$.rotation_revision'), '') != ''
                   AND (p.plan_id NOT IN (SELECT plan_id FROM ad_retired_plans)
                        OR p.plan_id IN (SELECT plan_id FROM ad_break_history))
                 ORDER BY p.scheduled_at DESC, p.plan_id DESC LIMIT 1
-            """, (channel_number, before.isoformat(), self.revision)).fetchone()
+            """, (channel_number, before.astimezone(timezone.utc).isoformat())).fetchone()
             if row:
                 plan = store.load_plan(row[0])
-                self.cycle = plan.rotation_cycle
-                self.remaining = list(plan.rotation_remaining)
                 ads = [part.asset_id for part in plan.segments if part.event_type == "advertisement"]
-                self.previous = ads[-1] if ads else ""
+                self.resume(plan.rotation_cycle, plan.rotation_remaining,
+                            ads[-1] if ads else "", plan.rotation_revision)
+
+    def resume(self, cycle, remaining, previous, revision):
+        """Continue the latest queue even when a rescan changes membership."""
+        self.cycle = cycle
+        self.previous = previous
+        self.remaining = [key for key in remaining if key in self.by_id]
+        if revision == self.revision:
+            return
+        if self.order == "sequential":
+            # Follow the current natural order after the last aired clip.
+            # If it was removed, resume at the next surviving queued clip.
+            ordered = list(self.by_id)
+            if previous in self.by_id:
+                self.remaining = ordered[ordered.index(previous) + 1:]
+            elif self.remaining:
+                self.remaining = ordered[ordered.index(self.remaining[0]):]
+        # For Shuffle, finish the surviving unplayed clips. The next cycle
+        # includes additions and still avoids a repeat at the boundary.
+        if self.remaining and self.remaining[0] == previous and len(self.by_id) > 1:
+            self.remaining = self.remaining[1:]
 
     def take(self, budget=math.inf):
         if not self.media:
@@ -84,14 +103,20 @@ def next_clock(at, settings):
 
 
 def plan_program(program, starts_at, settings, revision, channel_number, occurrence_id,
-                 rotation, *, next_start=None, activation=None, filler_media=(),after_program=True):
+                 rotation, *, next_start=None, activation=None, filler_media=(), after_program=True,
+                 fit_fixed_window=False):
     """Plan a complete show, its clock interruptions and its following ad window."""
     remaining = float(program.asset.duration_seconds)
     cursor = starts_at
     plans = []
 
     def make_break(at, trigger, *, fill_to=None):
-        item = rotation.take()
+        # A changed folder can put a longer clip at the head of the queue.
+        # Keep it there for a later window and let calendar filler use the gap.
+        budget = math.inf
+        if fit_fixed_window and next_start is not None:
+            budget = (next_start - at).total_seconds() - (remaining if trigger == "interval" else 0)
+        item = rotation.take(budget)
         if item is None:
             return at
         if next_start is not None and at + timedelta(seconds=float(item.asset.duration_seconds)) > next_start:
@@ -157,6 +182,8 @@ def plan_program(program, starts_at, settings, revision, channel_number, occurre
             finish = cursor + timedelta(seconds=float(item.asset.duration_seconds))
             edge = next_clock(finish - timedelta(microseconds=100), settings)
             if next_start is not None and edge > next_start:
+                if fit_fixed_window:
+                    return tuple(plans), cursor
                 raise ValueError("The aligned show and its complete ad cross the next fixed start. Rebuild the range with Auto Fill.")
             cursor = make_break(cursor, "between_programs", fill_to=edge)
         else:

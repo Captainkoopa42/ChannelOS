@@ -179,11 +179,14 @@ class DataWorker(QObject):
                 if current is not None: priority[current] = 0
                 records = sorted(self.broadcaster.records, key=lambda record:
                     (priority.get(record.channel_number, 3), record.channel_number))
-                prepared, checked, availability = {}, set(), {}
+                prepared, checked, root_availability = {}, set(), {}
+                # Startup consumes the saved index and checks source mounts.
+                # The player verifies the actual file when selected; resilience
+                # repairs a stale or missing location only when encountered.
                 for record in records:
                     if self.cancellation.is_set(): return
                     runtime = _resolved_runtime(record.definition, self.library, store,
-                        persistent_when_complete=True, verify_files=True, availability=availability)
+                        persistent_when_complete=True, root_availability=root_availability)
                     checked.add(record.channel_number)
                     if runtime is not None:
                         # Prepare current policy catch-up before handing its SQL ownership to Qt.
@@ -206,7 +209,7 @@ class DataWorker(QObject):
                     if self.cancellation.is_set(): return
                     if record.channel_number in checked: continue
                     runtime = _resolved_runtime(record.definition, self.library, store,
-                        persistent_when_complete=True, verify_files=True, index=index, availability=availability)
+                        persistent_when_complete=True, index=index, root_availability=root_availability)
                     if runtime is not None:
                         GuideService((runtime,)).now_next(runtime.channel_number)
                         remaining.append(release_runtime(runtime))

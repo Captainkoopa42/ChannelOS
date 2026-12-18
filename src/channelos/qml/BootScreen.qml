@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 
 // The boot / loading screen: optional TV static behind one of three loading
 // styles. Used by the startup window, by Main while the first channel loads,
@@ -13,6 +14,9 @@ Item {
     property real progress: 0
     property string message: "Tuning in…"
     property bool running: visible
+    readonly property bool animating: running && visible && !reducedMotion
+                                      && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property int hopDuration: 620
     readonly property string effectiveStyle: loadingStyle
     readonly property real shownProgress: Math.max(0, Math.min(1, progress))
 
@@ -27,30 +31,48 @@ Item {
         anchors.fill: parent
         visible: boot.showStatic
         clip: true
-        property int frame: 0
-        // Four pre-made frames (assets/static), flipped and nudged: no
-        // per-pixel drawing, so the first frame appears immediately.
-        Repeater {
-            model: 4
-            delegate: Image {
-                required property int index
-                source: Qt.resolvedUrl("../assets/static/noise" + index + ".png")
-                width: 320
-                height: 180
-                scale: Math.max(noise.width / width, noise.height / height) * 1.1
-                transformOrigin: Item.TopLeft
-                x: noise.frame % 2 === 0 ? 0 : -noise.width * 0.04
-                y: noise.frame % 3 === 0 ? 0 : -noise.height * 0.04
-                smooth: false
-                mipmap: false
-                visible: noise.frame % 4 === index
+        // Keep the first frame instant and the Reduced Motion background still.
+        Image {
+            source: Qt.resolvedUrl("../assets/static/noise0.png")
+            anchors.fill: parent
+            fillMode: Image.PreserveAspectCrop
+            smooth: false
+            visible: !snow.visible || !snow.available
+            // The fallback PNG is denser than live snow. Match the first
+            // frame's brightness while the canvas becomes available.
+            opacity: snow.visible ? 0.32 : 1
+        }
+        // Generate new grains at the empty channel's cadence. A small fixed
+        // canvas keeps the cost independent of the display's resolution.
+        Canvas {
+            id: snow
+            objectName: "bootStatic"
+            width: 640
+            height: 360
+            scale: Math.max(noise.width / width, noise.height / height)
+            transformOrigin: Item.TopLeft
+            smooth: false
+            visible: boot.animating
+            onVisibleChanged: if (visible) requestPaint()
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.fillStyle = Theme.c("#111820")
+                ctx.fillRect(0, 0, width, height)
+                // Batch each shade so a grain doesn't need a color conversion.
+                for (var g = 45; g < 205; g += 10) {
+                    ctx.fillStyle = "rgb(" + g + "," + g + "," + g + ")"
+                    for (var i = 0; i < 500; ++i) {
+                        var size = 1 + Math.floor(Math.random() * 3)
+                        ctx.fillRect(Math.floor(Math.random() * width), Math.floor(Math.random() * height), size, size)
+                    }
+                }
             }
         }
         Timer {
-            interval: boot.reducedMotion ? 400 : 70
+            interval: 95
             repeat: true
-            running: boot.running && boot.showStatic && !boot.reducedMotion
-            onTriggered: noise.frame = (noise.frame + 1 + Math.floor(Math.random() * 3)) % 12
+            running: snow.visible
+            onTriggered: snow.requestPaint()
         }
     }
     Rectangle {
@@ -170,9 +192,8 @@ Item {
         property int beats: 0
         SequentialAnimation {
             loops: Animation.Infinite
-            running: dance.visible && boot.running && !boot.reducedMotion
-            // One hop every two beats of the boot jig (160 BPM).
-            NumberAnimation { target: dance; property: "beat"; from: 0; to: 1; duration: 750 }
+            running: dance.visible && boot.animating
+            NumberAnimation { target: dance; property: "beat"; from: 0; to: 1; duration: boot.hopDuration }
             ScriptAction { script: dance.beats += 1 }
         }
         readonly property real hop: boot.reducedMotion ? 0 : Math.sin(beat * Math.PI)                       // 0..1..0

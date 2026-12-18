@@ -630,6 +630,19 @@ def test_studio_keeps_week_days_and_ad_actions_inside_supported_window(size):
             assert x >= -1 and y >= -1, name
             assert x + width <= size[0] + 1, name
             assert y + height <= size[1] + 1, name
+        assert item.setProperty("showRadioVisual", True)
+        radio = item.findChild(QObject, "radioVisualEditor")
+        assert radio and radio.setProperty("radioEnabled", True)
+        assert radio.setProperty("selectedPath", "C:/Music/Visuals/" + "Long folder name " * 10)
+        QTest.qWait(100)
+        for name in ("radioStationToggle", "radioVisualPathField", "radioVideoOrImageButton",
+                     "radioSlideshowButton", "radioClearButton"):
+            control = radio.findChild(QObject, name)
+            assert control is not None and control.isVisible(), name
+            start = control.mapToScene(QPointF(0, 0))
+            end = control.mapToScene(QPointF(control.width(), control.height()))
+            assert 0 <= start.x() < end.x() <= size[0] + 1, name
+            assert 0 <= start.y() < end.y() <= size[1] + 1, name
         assert not any('Binding loop' in warning for warning in warnings), warnings
     finally:
         window.close()

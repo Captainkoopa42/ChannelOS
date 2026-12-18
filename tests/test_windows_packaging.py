@@ -140,6 +140,11 @@ def test_runtime_staging_rejects_changed_download(tmp_path: Path) -> None:
 def test_package_validation_compares_every_frozen_file(tmp_path: Path) -> None:
     required_files = (
         "ChannelOS.exe",
+        "README-WINDOWS.txt",
+        "source/" + package_windows.SOURCE_NAME,
+        "docs/releases/v" + package_windows.RELEASE_LABEL + ".md",
+        "docs/releases/V2_BETA_HANDS_ON.md",
+        "_internal/channelos/qml/RadioVisualEditor.qml",
         "runtime/vlc/libvlc.dll",
         "runtime/vlc/libvlccore.dll",
         "runtime/vlc/plugins/test.dll",
@@ -186,6 +191,8 @@ def test_package_validation_compares_every_frozen_file(tmp_path: Path) -> None:
         path.write_bytes(relative.encode())
 
     bom = {
+        "product": {"version": package_windows.SOURCE_VERSION,
+                    "release": package_windows.RELEASE_LABEL, "git_commit": "b" * 40},
         "files": package_windows.file_inventory(
             tmp_path,
             excluded=("PACKAGE-BOM.json",),
@@ -206,6 +213,31 @@ def test_pyinstaller_spec_is_replaceable_one_folder_layout() -> None:
     assert 'contents_directory="_internal"' in spec
     assert "console=False" in spec
     assert "--onefile" not in spec
+
+
+def test_reject_stale_installed_version(monkeypatch):
+    monkeypatch.setattr(package_windows.importlib.metadata, "version", lambda name: "0.0.1")
+    with pytest.raises(package_windows.PackageError, match="Refresh"):
+        package_windows.check_distribution()
+
+
+def test_release_includes_current_guide_and_source_reference(tmp_path):
+    package_windows.copy_release_documents(tmp_path)
+    guide = (tmp_path / "README-WINDOWS.txt").read_text(encoding="utf-8")
+    assert package_windows.RELEASE_LABEL in guide
+    assert package_windows.SOURCE_NAME in guide
+    assert (tmp_path / "docs/releases/V2_BETA_HANDS_ON.md").is_file()
+    assert "0.0.7" not in guide
+
+
+@pytest.mark.parametrize("revision,changes", [("unknown", ""), ("a" * 40, " M setup.py")])
+def test_release_requires_clean_commit(monkeypatch, revision, changes):
+    from types import SimpleNamespace
+    results = iter([revision, changes])
+    monkeypatch.setattr(package_windows.subprocess, "run",
+                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=next(results)))
+    with pytest.raises(package_windows.PackageError):
+        package_windows._git_commit()
 
 
 def test_qml_hook_excludes_unrelated_heavy_modules() -> None:

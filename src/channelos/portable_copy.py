@@ -118,6 +118,7 @@ class MediaCopy:
     needs_copy: bool
     available: bool
     indexed: bool = True
+    copy_artwork: bool = True
 
 
 @dataclass
@@ -210,9 +211,16 @@ def plan_copy(library: MediaLibrary, channel_paths: Iterable[Path], destination:
         sources.add(Path(text).expanduser().resolve(strict=False))
         return text
 
+    auxiliary_files: set[Path] = set()
     for path in paths:
         check()
-        path_tree(channel_to_mapping(load_channel(path)), collect)
+        definition = load_channel(path)
+        path_tree(channel_to_mapping(definition), collect)
+        if definition.presentation.radio_visual_path is not None:
+            visual = definition.presentation.radio_visual_path.expanduser().resolve(strict=False)
+            # A configured backdrop is not required to be a Library asset.
+            from .radio import radio_visual_files
+            auxiliary_files.update(radio_visual_files(visual))
     catalog_path = library.database_path.with_name('ad_catalog.sqlite')
     if catalog_path.is_file():
         catalog = AdCatalogStore(catalog_path)
@@ -290,6 +298,16 @@ def plan_copy(library: MediaLibrary, channel_paths: Iterable[Path], destination:
             raise PortableSetupError('A saved ad plan references media outside the destination. Enable "Copy media outside destination" to carry its history and clips together.')
         items.append(MediaCopy(source, reference, source.stat().st_size if available else 0,
                                digest if len(digest) == 64 else '', needs_copy, available, indexed=False))
+    included = {item.source for item in items}
+    for source in sorted(auxiliary_files - included):
+        check()
+        reference = plan.encode(str(source))
+        available = source.is_file()
+        needs_copy = plan.paths.decode(reference) != source
+        if available and needs_copy and not copy_media:
+            raise PortableSetupError('A Radio Station visual is outside the destination. Enable "Copy media outside destination" to include it.')
+        items.append(MediaCopy(source, reference, source.stat().st_size if available else 0,
+                               "", needs_copy, available, indexed=False, copy_artwork=False))
     plan.files = tuple(items)
     if application_directory is not None:
         app = application_directory.resolve(strict=True)
@@ -626,6 +644,8 @@ def _publish_locked(snapshot: SetupSnapshot, *, on_progress=None, should_cancel=
             check()
             if item.available and item.needs_copy:
                 copy_file(item.source, staging / item.reference[len('portable://'):], item.content_sha256)
+                if not item.copy_artwork:
+                    continue
                 for image in [*(item.source.with_suffix(suffix) for suffix in ('.jpg', '.png', '.webp')),
                               *(item.source.parent / name for name in ('poster.jpg', 'folder.jpg', 'cover.jpg'))]:
                     if image.is_file() and not image.is_symlink():

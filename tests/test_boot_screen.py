@@ -161,17 +161,20 @@ def test_mascot_layers_recompose_the_app_icon() -> None:
     assert different < 40
 
 
-def test_startup_window_loads_and_skips_the_boot_video() -> None:
+@pytest.mark.parametrize("video_mode", ["static", "off", "custom"])
+def test_startup_window_plays_the_selected_background(video_mode: str) -> None:
     from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication, QWindow
     from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQuick import QQuickWindow
+    from PySide6.QtTest import QTest
 
     class FakeStartup(QObject):
         changed = Signal()
 
         def __init__(self):
             super().__init__()
-            self.playing = True
+            self.playing = video_mode == "custom"
             self.skips = 0
 
         @Property(str, notify=changed)
@@ -187,7 +190,7 @@ def test_startup_window_loads_and_skips_the_boot_video() -> None:
         def videoPlaying(self): return self.playing
 
         @Property("QVariantMap", constant=True)
-        def boot(self): return {"video": "custom", "loadingStyle": "tv", "reducedMotion": False}
+        def boot(self): return {"video": video_mode, "loadingStyle": "tv", "reducedMotion": False}
 
         @Property("QVariantMap", constant=True)
         def themeSpec(self): return {"name": "chromespace", "palette": {}}
@@ -212,21 +215,54 @@ def test_startup_window_loads_and_skips_the_boot_video() -> None:
     try:
         engine.load(QUrl.fromLocalFile(str(QML / "StartupWindow.qml")))
         window = engine.rootObjects()[0]
+        assert isinstance(window, QQuickWindow)
         window.requestActivate()
         for _ in range(5):
             app.processEvents()
         boot = window.findChild(QObject, "bootScreen")
-        assert boot.property("showStatic") is False, "the video covers the static while it plays"
-        from PySide6.QtCore import QEvent, Qt
-        from PySide6.QtGui import QKeyEvent
-        from channelos.startup_qt import BootSkipFilter
-        skipper = BootSkipFilter(control.skipBootVideo)
-        app.installEventFilter(skipper)
-        app.sendEvent(video, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier))
-        app.removeEventFilter(skipper)
-        app.processEvents()
-        assert control.skips == 1 and boot.property("showStatic") is True
-        window.close()
+        snow = boot.findChild(QObject, "bootStatic")
+        tv = boot.findChild(QObject, "bootTv")
+        if video_mode == "custom":
+            assert not boot.property("showStatic") and not boot.property("animating")
+            from PySide6.QtCore import QEvent, Qt
+            from PySide6.QtGui import QKeyEvent
+            from channelos.startup_qt import BootSkipFilter
+            skipper = BootSkipFilter(control.skipBootVideo)
+            app.installEventFilter(skipper)
+            try:
+                app.sendEvent(video, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier))
+            finally:
+                app.removeEventFilter(skipper)
+            app.processEvents()
+            assert control.skips == 1
+
+        assert boot.property("showStatic") is (video_mode != "off")
+        assert snow.property("visible") is (video_mode != "off")
+        assert tv.property("visible") and boot.property("animating")
+
+        # Sample only a corner. The moving mascot and label cannot change it.
+        def background():
+            frame = window.grabWindow()
+            assert not frame.isNull()
+            return frame.copy(0, 0, 120, 120)
+
+        first = background()
+        beat = tv.property("beat")
+        QTest.qWait(230)
+        assert tv.property("beat") != beat
+        assert (background() != first) is (video_mode != "off")
+        if video_mode == "static":
+            boot.setProperty("reducedMotion", True)
+            QTest.qWait(40)
+            still = background()
+            QTest.qWait(230)
+            assert background() == still and tv.property("hop") == 0
+            boot.setProperty("reducedMotion", False)
+            assert boot.property("animating")
+        window.hide()
+        assert not boot.property("animating") and not snow.property("visible")
     finally:
+        for window in engine.rootObjects():
+            window.hide()
         qInstallMessageHandler(previous)
     assert [m for m in messages if "StartupWindow.qml" in m or "BootScreen.qml" in m] == []

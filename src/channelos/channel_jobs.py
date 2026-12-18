@@ -5,6 +5,7 @@ import logging
 import copy
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QEvent, Signal, Slot
@@ -18,6 +19,13 @@ from .runtime_jobs import release_runtime
 from .runtime_snapshot import channel_snapshot, restore_channel_snapshot
 
 logger = logging.getLogger(__name__)
+
+
+def _mutation_active(controller) -> bool:
+    # Qt can send final events after the wrapped QObject is being destroyed.
+    # Read the backing state instead of dereferencing a Qt Property at teardown.
+    state = getattr(controller, "_channel_mutation", None)
+    return isinstance(state, dict) and bool(state.get("active"))
 
 
 class MutationCancelled(Exception):
@@ -169,9 +177,10 @@ class ChannelMutationWorker(QObject):
 
 def install_channel_operations_support(module):
     """Add asynchronous UI commands while retaining the synchronous service API."""
-    from PySide6.QtCore import Property, QThread
+    from PySide6.QtCore import Property, QThread, QTimer, Qt
     from .control import ControlIntent
     from .runtime_jobs import adopt_runtime
+    from .startup_qt import MainThreadRelay
 
     base = module.BroadcasterCouchController
     if getattr(base, '_channelos_mutation_jobs', False):
@@ -185,9 +194,14 @@ def install_channel_operations_support(module):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self._mutation_thread = None
+            self._mutation_relay = None
             self._mutation_worker = None
             self._mutation_cancel = None
             self._mutation_suspended = False
+            self._queued_mutation = None
+            self._mutation_wait_timer = QTimer(self)
+            self._mutation_wait_timer.setInterval(100)
+            self._mutation_wait_timer.timeout.connect(self._start_queued_mutation)
             self._channel_mutation = {'active': False, 'phase': 'idle', 'cancellable': False}
 
         @Property('QVariantMap', notify=channelMutationChanged)
@@ -202,9 +216,9 @@ def install_channel_operations_support(module):
         def startChannelMutation(self, kind, number, editor):
             if getattr(self, 'startupState', {}).get('active'):
                 return {'ok': False, 'message': 'Your setup is still loading. Try again in a moment.'}
-            if self._mutation_thread is not None:
+            if self._mutation_thread is not None or self._queued_mutation is not None:
                 return {'ok': False, 'message': 'Wait for the current channel operation to finish.'}
-            if getattr(self, '_recovery_thread', None) is not None or getattr(self, '_recovery_adopting', False):
+            if self._media_recovery_busy() and kind not in {'create', 'update'}:
                 return {'ok': False, 'message': 'Wait for media recovery to finish before changing a channel.'}
             if kind not in {'create', 'update', 'delete', 'add_library_item', 'release_cycle'}:
                 return {'ok': False, 'message': 'Unknown channel operation'}
@@ -214,19 +228,76 @@ def install_channel_operations_support(module):
                 target = int(editor.get('channel', number)) if kind == 'create' else int(number)
                 if target <= 0:
                     raise ValueError('Enter a positive channel number')
+            except (ValueError, OSError) as exc:
+                return self._error(exc)
+
+            if self._media_recovery_busy():
+                # A completed Library scan can still be publishing its new
+                # media in the background. Keep the submitted Studio draft,
+                # but don't start a second writer or snapshot old revisions.
+                self._queued_mutation = (kind, target, copy.deepcopy(dict(editor)), time.monotonic() + 30)
+                message = 'Finishing the Library update, then saving your channel.'
+                self._mutation_wait_timer.start()
+                self._mutation_state(active=True, phase='waiting_for_library', cancellable=True,
+                    kind=kind, channelNumber=target, message=message)
+                return {'ok': True, 'pending': True, 'channelNumber': target, 'message': message}
+            return self._launch_mutation(kind, target, editor)
+
+        def _media_recovery_busy(self):
+            return (getattr(self, '_recovery_thread', None) is not None
+                    or getattr(self, '_recovery_adopting', False))
+
+        def _finish_queued_mutation(self, kind, target, message, *, cancelled=False):
+            phase = 'cancelled' if cancelled else 'failed'
+            self._mutation_state(active=False, phase=phase, cancellable=False, message=message)
+            self.channelMutationCompleted.emit({'ok': False, 'cancelled': cancelled, 'kind': kind,
+                'channelNumber': target, 'message': message})
+
+        @Slot()
+        def _start_queued_mutation(self):
+            queued = self._queued_mutation
+            if queued is None:
+                self._mutation_wait_timer.stop()
+                return
+            kind, target, editor, deadline = queued
+            busy = (self._media_recovery_busy() or self.libraryScan.get('active')
+                    or self.studioAutoFill.get('active'))
+            if busy and time.monotonic() < deadline:
+                return
+            self._mutation_wait_timer.stop()
+            self._queued_mutation = None
+            if busy:
+                self._finish_queued_mutation(kind, target,
+                    'The Library update is taking longer than expected. Your draft is unchanged; '
+                    'apply it again after the Library finishes.')
+                return
+            result = self._launch_mutation(kind, target, editor)
+            if not result.get('ok'):
+                self._finish_queued_mutation(kind, target, result['message'])
+
+        def _launch_mutation(self, kind, target, editor):
+            try:
                 cancel = threading.Event()
                 worker = ChannelMutationWorker(self._broadcaster, kind, target, editor, cancel)
                 thread = QThread(self)
                 thread.setObjectName('ChannelOS channel ' + kind)
                 worker.moveToThread(thread)
                 thread.started.connect(worker.run)
-                worker.phase.connect(self._mutation_phase)
-                worker.completed.connect(self._mutation_ready)
-                worker.failed.connect(self._mutation_failed)
-                worker.cancelled.connect(self._mutation_cancelled)
+                # Qt can deliver Python slots on the emitting thread in the
+                # installed Windows controller stack. These signals carry data
+                # only; all callbacks touching GUI-owned timelines run on the
+                # same GUI-thread relay used by staged startup.
+                if self._mutation_relay is None:
+                    self._mutation_relay = MainThreadRelay(self)
+                relay = self._mutation_relay
+                direct = Qt.ConnectionType.DirectConnection
+                worker.phase.connect(lambda phase, gate: relay.post(self._mutation_phase, phase, gate), direct)
+                worker.completed.connect(lambda result: relay.post(self._mutation_ready, result), direct)
+                worker.failed.connect(lambda message: relay.post(self._mutation_failed, message), direct)
+                worker.cancelled.connect(lambda: relay.post(self._mutation_cancelled), direct)
                 worker.finished.connect(thread.quit)
                 worker.finished.connect(worker.deleteLater)
-                thread.finished.connect(self._mutation_finished)
+                thread.finished.connect(lambda: relay.post(self._mutation_finished), direct)
                 thread.finished.connect(thread.deleteLater)
                 self._mutation_thread, self._mutation_worker, self._mutation_cancel = thread, worker, cancel
                 self._mutation_prior = (self._actions.runtime.current_channel,
@@ -242,6 +313,13 @@ def install_channel_operations_support(module):
 
         @Slot(result='QVariantMap')
         def cancelChannelMutation(self):
+            if self._queued_mutation is not None:
+                kind, target, _, _ = self._queued_mutation
+                self._mutation_wait_timer.stop()
+                self._queued_mutation = None
+                message = 'Channel preparation cancelled. Your draft is unchanged.'
+                self._finish_queued_mutation(kind, target, message, cancelled=True)
+                return {'ok': True, 'message': message}
             if not self._channel_mutation.get('cancellable') or self._mutation_cancel is None:
                 return {'ok': False, 'message': 'Finishing the saved channel operation…'}
             self._mutation_cancel.set()
@@ -337,6 +415,8 @@ def install_channel_operations_support(module):
 
         @Slot()
         def stop(self):
+            self._mutation_wait_timer.stop()
+            self._queued_mutation = None
             if self._mutation_cancel is not None:
                 self._mutation_cancel.set()
             if self._mutation_thread is not None:
@@ -347,7 +427,7 @@ def install_channel_operations_support(module):
     key_base = module.BroadcasterKeyFilter
     class ManagedKeyFilter(key_base):
         def eventFilter(self, watched, event):
-            if getattr(self._controller, 'channelMutation', {}).get('active'):
+            if _mutation_active(self._controller):
                 if event.type() == QEvent.Type.ShortcutOverride:
                     event.accept()
                     return True
@@ -361,7 +441,7 @@ def install_channel_operations_support(module):
             return super().eventFilter(watched, event)
 
         def dispatch_command(self, command):
-            if getattr(self._controller, 'channelMutation', {}).get('active'):
+            if _mutation_active(self._controller):
                 if command.intent is ControlIntent.BACK:
                     self._controller.cancelChannelMutation()
                 return True

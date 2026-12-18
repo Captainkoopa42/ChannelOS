@@ -1,6 +1,30 @@
-ChannelOS 0.0.7 Windows x64 release candidate
+ChannelOS | Detached Player Alpha | Ad rotation and startup update | Windows x64
+Local review build based on @RELEASE@. Unsigned. Keep separate from Beta 2.
 
-Broadcast Planner: open Broadcaster, then New Planner or Open Planner. Add owned
+Open ChannelOS.exe. Start a channel or a Library video and press Ctrl+D.
+You can also use Settings > General > Video Window > Separate.
+Drag the title bar of ChannelOS Player to your TV or second monitor.
+Press F11 to fill that display and F11 again to return to the window.
+The main app stays available while you work. Ctrl+D or the player's X
+returns the picture. Closing the main app exits both windows.
+
+For moving snow and the original TV dance, open Settings > Extras.
+Choose TV Static for Boot Video and Dancing TV for Loading Style.
+Use Preview Startup to try it. Reduced Motion in Settings > General
+keeps the picture still. The update preserves your saved preferences.
+
+In Least Played and Complete Rotation, new ads join the current round
+after a folder rescan. The next break avoids starting with the previous
+ad when another eligible spot fits. Airing and viewing history stay intact.
+
+Back up existing ChannelOS data before testing. Extract the whole folder to
+a new location. The app uses your existing local setup by default.
+This preview has no expiry timer. The matching MPL 2.0 source is included
+in source\@SOURCE@. See PACKAGE-BOM.json for the exact Git revision.
+Read docs/releases/v@RELEASE@.md for changes and known limitations.
+
+Broadcast Planner: open Channels, then New in Studio or Open Studio. Select
+Planner. Add owned
 collections, choose shared airing windows or independent reruns, inspect Forecast
 and Channel Cycle, and Apply. Classic Builder and Manual Studio remain available.
 Advanced rules are available in the Rules editor. Profile changes remain pinned
@@ -19,6 +43,8 @@ creates an initial sequential channel so the television can start without
 PowerShell, hand-written YAML, or a pre-existing database. Your media files are
 not moved, renamed, or copied into ChannelOS.
 
+You can cancel the first scan and try again at next launch. Files whose
+durations cannot be read are skipped. Check them and rescan in Library.
 Large folders can take time on their first scan because ChannelOS establishes
 stable media identity and inspects each file for scheduling information. If you
 cancel the folder chooser, no channel is created; double-click ChannelOS.exe
@@ -26,14 +52,16 @@ again whenever you want to retry setup.
 
 PORTABLE SETUP
 --------------
-Open Settings > Portable Setup > Copy to Drive / Folder. Choose the drive itself
-if your media is already on it. ChannelOS reuses the saved index and leaves
+Open Settings > Extras > Portable Setup & Backup > Copy / Open Setup.
+Choose Browse and select the drive itself if your media is already on it.
+ChannelOS reuses the saved index and leaves
 existing media in place. Enable "Copy media outside the destination" if videos
 also need to be brought from this PC. The packaged app can be included too.
 
 Choose Review Copy, Copy Setup, then Open Copied Setup. Once opened, that drive
 is the active save location. Channel edits, watch progress and ad history save
-there, so they are already present on the next computer.
+there, so they are already present on the next computer. The copy tool omits
+profiles.json. Recheck the PIN and profile restrictions on the copy.
 
 On another PC, double-click ChannelOS-App\ChannelOS.exe on the drive, or choose
 Open Existing Setup from a compatible ChannelOS install. Select the folder
@@ -66,16 +94,17 @@ default and other intervals. Advanced Ad Settings retains the detailed rules;
 its Profiles tab contains collections, saved profiles, IDs and assignments.
 Classic New/Edit uses the same ad controls.
 
-For an already filled Studio range, use Clear Range and Auto Fill to rebuild its
-show times with the new ad settings, then Preview and Apply to Channel. Existing
-fixed starts stay protected. New simple-ad configurations use channel schema
+On a spare draft, try Auto Fill + Ads with the new ad settings. Check the result
+before Apply to Channel. Clear Range also removes hand-placed fixed programs
+overlapping the range. New simple-ad configurations use channel schema
 0.6 and need this version or a compatible later build.
 
 DISPLAY MODE
 ------------
-ChannelOS is fullscreen by default for couch/TV use. Settings > Display Mode can
-switch between Fullscreen and Windowed mode, and the choice is saved locally.
-F11 is the quick keyboard toggle. The --windowed command-line flag remains an
+ChannelOS is fullscreen by default for couch/TV use. Settings > General >
+Display Mode switches the main app between Fullscreen and Windowed mode.
+When the player is separate F11 affects only that player. Otherwise F11
+toggles the main app. The --windowed command-line flag remains an
 explicit development/startup override.
 
 USER DATA AND LOGS
@@ -90,7 +119,8 @@ deliberately want another data directory, such as a clean test environment.
 An active portable setup instead stores shared data and logs in ChannelOS-Data
 on the selected drive. Recent-setup shortcuts and audio device IDs stay local.
 
-For troubleshooting, send these files from the logs folder:
+For troubleshooting, check these files in the logs folder and remove private
+paths or filenames before sharing relevant lines:
 
     channelos.log
     channelos-crash.log
@@ -118,6 +148,6 @@ Copyright (c) 2026 William Robert Adams.
 
 RELEASE-CANDIDATE CHECKS
 ------------------------
-Use docs/releases/WINDOWS_0.0.7_ACCEPTANCE.md for the test route. Physical audio,
+Use docs/releases/V2_BETA_HANDS_ON.md for the test route. Physical audio,
 controller and USB acceptance results are separate from automated smoke checks.
 Keep a copy of an existing setup before testing runtime schema-3 migration.

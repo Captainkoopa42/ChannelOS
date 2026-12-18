@@ -85,14 +85,14 @@ def install_display_mode_support(broadcaster_qt) -> None:
             )
 
         def dispatch_command(self, command: ControlCommand) -> bool:
-            if (
-                str(self._window.property("screen")) == "settings"
-                and command.intent in self._SETTINGS_INTENTS
-            ):
-                return self._invoke_settings_overlay(
-                    self._window,
-                    command.intent,
-                )
+            if str(self._window.property("screen")) == "settings":
+                item = getattr(self._window, "_channelos_settings_item", None)
+                mapper_open = item is not None and bool(item.property("controllerMapperOpen"))
+                if mapper_open or command.intent in self._SETTINGS_INTENTS:
+                    invoked = self._invoke_settings_overlay(self._window, command.intent)
+                    # Do not let buttons used to find a binding trigger the
+                    # underlying player, even if the modal is being torn down.
+                    return mapper_open or invoked
             return super().dispatch_command(command)
 
         def eventFilter(self, watched, event) -> bool:

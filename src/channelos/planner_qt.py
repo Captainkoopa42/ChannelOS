@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
-from PySide6.QtCore import QObject, Property, QThread, Signal, Slot, Qt
+from PySide6.QtCore import Property, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 
 from .broadcast_planner.engine import PlannerCancelled
@@ -17,28 +17,23 @@ from .broadcast_planner.service import PlannerService
 logger = logging.getLogger(__name__)
 
 
-class _Task(QObject):
-    result = Signal(int,str,str)
-    finished = Signal()
-
-    def __init__(self, service, generation, action, payload, cancel):
-        super().__init__()
-        self.service,self.generation,self.action,self.payload,self.cancel = service,generation,action,payload,cancel
-
-    @Slot()
-    def run(self):
-        try:
-            result = PlannerService(self.service).task(self.action,self.payload,self.cancel.is_set)
-            if not self.cancel.is_set():
-                self.result.emit(self.generation,self.action,json.dumps({'ok':True,**result,'token':self.payload.get('token')},allow_nan=False))
-        except PlannerCancelled:
-            pass
-        except Exception as exc:
-            if not self.cancel.is_set():
-                logger.warning('Planner %s failed', self.action, exc_info=True)
-                self.result.emit(self.generation,self.action,json.dumps({'ok':False,'message':str(exc)}))
-        finally:
-            self.finished.emit()
+def _calculate(service, generation, action, payload, cancel, relay, finished):
+    """Queue only a completed result. Qt and QML stay on the GUI thread."""
+    message = None
+    try:
+        result = PlannerService(service).task(action, payload, cancel.is_set)
+        if not cancel.is_set():
+            message = json.dumps(
+                {'ok': True, **result, 'token': payload.get('token')}, allow_nan=False
+            )
+    except PlannerCancelled:
+        pass
+    except Exception as exc:
+        if not cancel.is_set():
+            logger.warning('Planner %s failed', action, exc_info=True)
+            message = json.dumps({'ok': False, 'message': str(exc)})
+    finally:
+        relay.post(finished, threading.current_thread(), generation, action, message)
 
 
 @lru_cache(maxsize=1)
@@ -91,6 +86,8 @@ def planner_iso_to_local(iso_text, zone_name):
 
 
 def install_planner_support(module):
+    from .startup_qt import MainThreadRelay
+
     if getattr(module,'_planner_support',False):
         return
     base = module.BroadcasterCouchController
@@ -103,6 +100,7 @@ def install_planner_support(module):
             super().__init__(*args,**kwargs)
             self._planner_state={'busy':False,'generation':0}
             self._planner_thread=None
+            self._planner_relay=None
             self._planner_cancel=threading.Event()
             self._planner_pending=None
             self._planner_generation=0
@@ -159,29 +157,27 @@ def install_planner_support(module):
             service._records=dict(service._records)
             service._definition_cache=dict(service._definition_cache)
             self._planner_cancel=threading.Event()
-            thread=QThread(self)
-            worker=_Task(service,generation,action,payload,self._planner_cancel)
-            worker.moveToThread(thread)
-            thread.started.connect(worker.run)
-            worker.result.connect(self._planner_result,Qt.ConnectionType.QueuedConnection)
-            worker.finished.connect(thread.quit)
-            worker.finished.connect(worker.deleteLater)
-            thread.finished.connect(self._planner_finished)
-            thread.finished.connect(thread.deleteLater)
-            self._planner_thread,self._planner_worker=thread,worker
+            # A worker QObject could be destroyed while Windows was still
+            # releasing its wrapper. Keep the worker free of Qt ownership.
+            if self._planner_relay is None:
+                self._planner_relay = MainThreadRelay(self)
+            thread = threading.Thread(
+                name="ChannelOS Planner", target=_calculate,
+                args=(service, generation, action, payload, self._planner_cancel,
+                      self._planner_relay, self._planner_finished),
+            )
+            self._planner_thread = thread
             self._planner_state={'busy':True,'generation':generation,'action':action}
-            self.plannerStateChanged.emit()
             thread.start()
+            self.plannerStateChanged.emit()
 
-        @Slot(int,str,str)
-        def _planner_result(self,generation,action,result):
-            if generation==self._planner_generation:
-                self.plannerResult.emit(action,result)
-
-        @Slot()
-        def _planner_finished(self):
-            self._planner_thread=None
-            self._planner_worker=None
+        def _planner_finished(self, thread, generation, action, result):
+            if self._planner_thread is not thread:
+                return
+            thread.join()
+            if result is not None and generation == self._planner_generation:
+                self.plannerResult.emit(action, result)
+            self._planner_thread = None
             if self._planner_pending:
                 self._start_planner_task()
             else:
@@ -198,8 +194,8 @@ def install_planner_support(module):
         def stop(self):
             self.cancelPlannerTask()
             if self._planner_thread:
-                self._planner_thread.quit()
-                self._planner_thread.wait()
+                self._planner_thread.join()
+                self._planner_thread = None
             parent=getattr(super(),'stop',None)
             if parent:
                 parent()
